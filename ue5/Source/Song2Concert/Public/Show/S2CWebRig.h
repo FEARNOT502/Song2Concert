@@ -19,6 +19,7 @@ struct FFrame
 	int32 Beat = 0, Bar = 0, PartBar = -1;
 	double Phase = 0, Bpm = 120, PartSeconds = 0, Progress = 0, ToNext = -1;
 	float Kick = 0, Energy = .3f, Show = 0;
+	double HitT = 1e9;   // seconds since the desk's HIT (stage.js hitT)
 	bool bMapped = false, bNextChorus = false, bFinal = false;
 	TArrayView<const FLinearColor> Palette;
 	FLook Look;
@@ -51,4 +52,8 @@ EPart PartFromName(const FString& Name);
 FLook MakeLook(const FString& Title, const FString& Artist);
 double BridgeRoll(EPart Part, double ToNext, double Bpm, int32 Bar, double Phase);
 FVector StepMover(const FFixture& Fixture, FMover& State, const FFrame& Frame, double Dt);
+
+/** show.js runBlinders / runStrobes: what unit I of the blinders (warm, at the house) or the strobes (cold bars)
+ *  is driven to this frame, 0..1, before the lamp's own decay (blinders exp(-5 dt), strobes exp(-30 dt)). */
+float FlashTarget(bool bBlinder, int32 I, const FFrame& Frame);
 }

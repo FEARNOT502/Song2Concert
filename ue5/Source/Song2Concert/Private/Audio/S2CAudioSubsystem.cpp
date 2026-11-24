@@ -39,6 +39,11 @@ struct FScopedFileDialogCom
 #endif
 }
 
+bool US2CAudioSubsystem::IsLiveTrack() const
+{
+    return Track.IsValid() && Track->bLive;
+}
+
 bool US2CAudioSubsystem::OpenAudioFileDialog(FString& OutPath)
 {
     check(IsInGameThread());

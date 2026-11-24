@@ -1,4 +1,4 @@
-#include "Show/S2CShowDirector.h"
+﻿#include "Show/S2CShowDirector.h"
 
 #include "Analysis/S2CSongMap.h"
 #include "Audio/S2CAudioSubsystem.h"
@@ -24,6 +24,9 @@
 #include "UObject/UnrealType.h"
 #include "Show/S2CScreenArt.h"
 #include "Show/S2CPalette.h"
+#include "App/S2CHud.h"
+#include "App/S2CLibrary.h"
+#include "App/S2CVenues.h"
 #include "Components/RectLightComponent.h"
 #include "TextureResource.h"
 #include "Show/S2CTrackMeta.h"
@@ -163,14 +166,107 @@ void AS2CShowDirector::BeginPlay()
 	Look = MakeLook(TEXT(""), TEXT(""));
 	FindRig();
 	UpdateScreens(FString());
+	// the app's chrome (top/bottom bars, song and venue pickers); -S2CNoHud for clean captures
+	if (!FParse::Param(FCommandLine::Get(), TEXT("S2CNoHud"))) Hud = S2C::CreateHud(this);
+	// test hooks: -S2CLibraryFolder=<dir>, -S2CEnqueueAll (once the scan is done), -S2CPanel=library|venue|help
+	if (US2CLibrarySubsystem* Library = GetGameInstance()->GetSubsystem<US2CLibrarySubsystem>())
+	{
+		FString Folder;
+		if (FParse::Value(FCommandLine::Get(), TEXT("S2CLibraryFolder="), Folder)) Library->AddFolder(Folder);
+		if (FParse::Param(FCommandLine::Get(), TEXT("S2CEnqueueAll")))
+		{
+			TWeakObjectPtr<US2CLibrarySubsystem> Weak(Library);
+			auto Handle = MakeShared<FDelegateHandle>();
+			*Handle = Library->OnLibraryChanged.AddLambda([Weak, Handle]
+			{
+				US2CLibrarySubsystem* L = Weak.Get();
+				if (!L || L->IsScanning() || L->GetTracks().IsEmpty()) return;
+				L->OnLibraryChanged.Remove(*Handle);
+				L->Enqueue(L->GetTracks());
+			});
+		}
+	}
+	FString Panel;
+	if (Hud && FParse::Value(FCommandLine::Get(), TEXT("S2CPanel="), Panel))
+	{
+		S2C::ToggleHudPanel(Hud, Panel == TEXT("library") ? S2C::EHudPanel::Library : Panel == TEXT("venue") ? S2C::EHudPanel::Venue : S2C::EHudPanel::Help);
+	}
+	FString SeatArg;
+	if (FParse::Value(FCommandLine::Get(), TEXT("S2CSeat="), SeatArg))   // -S2CSeat=A12-3-7
+	{
+		TArray<FString> P;
+		SeatArg.ParseIntoArray(P, TEXT("-"));
+		if (P.Num() == 3) MoveToSeat(P[0], FCString::Atoi(*P[1]), FCString::Atoi(*P[2]));
+	}
 	if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem()))
 	{
 		Audio->OnPlaybackError.AddDynamic(this, &AS2CShowDirector::HandleAudioError);
 		Audio->OnSongLoaded.AddDynamic(this, &AS2CShowDirector::HandleSongLoaded);
+		// -S2CWet=<percent>: the dome's wet/dry mix (the sync probe measures with the dry path alone)
+		float Wet = -1.f;
+		if (FParse::Value(FCommandLine::Get(), TEXT("S2CWet="), Wet) && Wet >= 0.f) Audio->SetWetPercent(Wet);
+		FParse::Value(FCommandLine::Get(), TEXT("S2COutputLatencyMs="), OutputLatencyMs);
+		Audio->OutputLatencyOffsetSec = FMath::Clamp(OutputLatencyMs, 0.f, 250.f) / 1000.0;
 	}
+	// -S2CSyncProbe=<dir>: record the output (WASAPI loopback) and the lights' song time on one clock
+	FString ProbeDir;
+	if (FParse::Value(FCommandLine::Get(), TEXT("S2CSyncProbe="), ProbeDir)) SyncProbe = S2C::FSyncProbe::Start(ProbeDir);
 	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %d beam sets, %d house spots, %d key lights, %d mover lights, fog %s, audio %s"),
 		Beams.Num(), HouseSpots.Num(), KeyLights.Num(), MoverLights.Num(), Fog ? TEXT("yes") : TEXT("no"),
 		AudioSubsystem() ? TEXT("found") : TEXT("not built yet"));
+}
+
+bool AS2CShowDirector::MoveToSeat(const FString& Block, int32 Row, int32 Num)
+{
+	// walk.js sitAt: the seated eye over the seat, looking at the stage; the person and the light stick that
+	// were in that place step out (the listener's own place stays empty, as create_dome_crowd.py leaves A25 6-4)
+	const S2C::FVenueCatalog& Venues = S2C::FVenueCatalog::Get();
+	const S2C::FSeat* Seat = Venues.Find(Block, Row, Num);
+	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	AActor* Camera = PC ? PC->GetViewTarget() : nullptr;
+	if (!Seat || !Camera) return false;
+	const FVector Eye = Venues.EyeUE(*Seat);
+	Camera->SetActorLocationAndRotation(Eye, (Venues.StageTargetUE() - Eye).Rotation());
+
+	for (const FHiddenInstance& H : HiddenAtSeat)
+	{
+		if (H.Ism) H.Ism->UpdateInstanceTransform(H.Index, H.Transform, true, true, true);
+	}
+	HiddenAtSeat.Reset();
+	const FVector Place = S2C::FVenueCatalog::SeatUE(*Seat);
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		It->GetComponents(Isms);
+		const bool bSticks = It->ActorHasTag(TEXT("S2C.Sticks"));
+		for (UInstancedStaticMeshComponent* Ism : Isms)
+		{
+			const UStaticMesh* Mesh = Ism->GetStaticMesh();
+			if (!bSticks && !(Mesh && Mesh->GetName().StartsWith(TEXT("P_h")))) continue;
+			const float Reach = bSticks ? 70.f : 45.f;
+			for (int32 I = 0; I < Ism->GetInstanceCount(); ++I)
+			{
+				FTransform T;
+				Ism->GetInstanceTransform(I, T, true);
+				const FVector D = T.GetLocation() - Place;
+				if (FVector2D(D.X, D.Y).Size() > Reach || D.Z < -60.f || D.Z > 260.f) continue;
+				HiddenAtSeat.Add({ Ism, I, T });
+				FTransform Away = T;
+				Away.AddToTranslation(FVector(0, 0, -100000.f));
+				Ism->UpdateInstanceTransform(I, Away, true, true, true);
+			}
+		}
+	}
+	SeatBlock = Block; SeatRow = Row; SeatNum = Num;
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: seat %s row %d seat %d, eye %s, %d instances stepped out"), *Block, Row, Num, *Eye.ToCompactString(), HiddenAtSeat.Num());
+	return true;
+}
+
+void AS2CShowDirector::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (Hud) { S2C::DestroyHud(Hud); Hud.Reset(); }
+	if (SyncProbe) { SyncProbe->Finish(); SyncProbe.Reset(); }
+	Super::EndPlay(Reason);
 }
 
 void AS2CShowDirector::HandleAudioError(FString Message)
@@ -185,6 +281,9 @@ void AS2CShowDirector::HandleSongLoaded(FString Path, double DurationSeconds)
 	FS2CTrackMeta Meta;
 	S2C::ReadTrackMeta(Path, Meta);
 	Look = MakeLook(S2C::DisplayTitle(Path, Meta), Meta.Artist);
+	CurrentTitle = S2C::DisplayTitle(Path, Meta);
+	CurrentArtist = Meta.Artist;
+	CurrentAlbum = Meta.Album;
 	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: song loaded %s (%.2fs) title '%s' artist '%s' picture %d bytes"), *Path, DurationSeconds,
 		*S2C::DisplayTitle(Path, Meta), *Meta.Artist, Meta.Picture.Num());
 	UpdateScreens(Path);
@@ -353,6 +452,47 @@ void AS2CShowDirector::FindRig()
 		}
 	}
 	for (FBeamSet& Set : Beams) BindFixtureParts(Set, FixtureMeshes);
+
+	// blinders and strobes (create_dome_show.py): the wide beams on Show_Flash, the lamp faces in the venue's
+	// instanced meshes (concert-production.js flashUnits), a real light per unit
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (!It->ActorHasTag(TEXT("S2C.Flash"))) continue;
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		It->GetComponents(Isms);
+		for (UInstancedStaticMeshComponent* Ism : Isms)
+		{
+			const bool bBlinder = Ism->ComponentHasTag(TEXT("blinder"));
+			if (!bBlinder && !Ism->ComponentHasTag(TEXT("strobe"))) continue;
+			FFlashBank Bank;
+			Bank.bBlinder = bBlinder;
+			Bank.Beam = Ism;
+			Bank.Face = FixtureMeshes.FindRef(bBlinder ? TEXT("I_DG1_47") : TEXT("I_DG1_49"));
+			Bank.Level.SetNumZeroed(Ism->GetInstanceCount());
+			Flashes.Add(Bank);
+		}
+	}
+	TArray<USpotLightComponent*> FlashLights;
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (!It->ActorHasTag(TEXT("S2C.FlashLight"))) continue;
+		if (USpotLightComponent* L = It->FindComponentByClass<USpotLightComponent>()) FlashLights.Add(L);
+	}
+	FlashLights.Sort([](const USpotLightComponent& A, const USpotLightComponent& B) { return A.GetOwner()->GetName() < B.GetOwner()->GetName(); });
+	for (FFlashBank& Bank : Flashes)
+	{
+		for (USpotLightComponent* L : FlashLights)
+		{
+			if (L->GetOwner()->ActorHasTag(Bank.bBlinder ? TEXT("blinder") : TEXT("strobe")))
+			{
+				Bank.Candela = FMath::Max(Bank.Candela, L->Intensity);
+				Bank.Lights.Add(L);
+				L->SetIntensity(0.f);
+			}
+		}
+		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %s: %d units, face %s, %d lights at %.0f cd"), Bank.bBlinder ? TEXT("blinders") : TEXT("strobes"),
+			Bank.Level.Num(), Bank.Face ? *Bank.Face->GetStaticMesh()->GetName() : TEXT("missing"), Bank.Lights.Num(), Bank.Candela);
+	}
 	MoverLights.Sort([](const USpotLightComponent& L, const USpotLightComponent& R) { return L.GetOwner()->GetName() < R.GetOwner()->GetName(); });
 }
 
@@ -360,6 +500,10 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	const float Dt = FMath::Clamp(DeltaSeconds, 0.f, 0.1f);
+	// -S2CFreezeAt=<scene seconds>: from then on the director drives nothing (lights, beams, haze, crowd and
+	// screens hold still), so frame-to-frame change in a capture is the renderer's own (temporal noise checks)
+	static const double FreezeAt = [] { double T = -1.0; FParse::Value(FCommandLine::Get(), TEXT("S2CFreezeAt="), T); return T; }();
+	if (FreezeAt >= 0.0 && SceneTime >= FreezeAt) return;
 	SceneTime += Dt;
 	if (!AutoPlayPath.IsEmpty() && SceneTime > 1.0)
 	{
@@ -374,8 +518,12 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 	}
 	HandleKeys();
 	ReadPlayback(Dt);
+	// a frame computed now is on screen about two frames later (game -> render -> GPU -> present)
+	SmoothedDt += (FMath::Clamp(DeltaSeconds, .002f, .1f) - SmoothedDt) * .1f;
+	DisplayLead = bLeadForDisplay && Playback.bPlaying ? FMath::Clamp(2.0 * SmoothedDt, .008, .05) : 0.0;
 	AnalyseIfNeeded();
 	SampleMusic(Dt);
+	if (SyncProbe) SyncProbe->Frame(Music.SongTime, DisplayLead, Playback.bPlaying);
 	// stage.js: house += (target - house) * min(1, 1.4 dt), target 0 while playing
 	const float Target = Playback.bPlaying ? 0.f : 1.f;
 	House += (Target - House) * FMath::Min(1.f, 1.4f * Dt);
@@ -385,6 +533,33 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 	DriveBeams(Dt);
 	DriveLights();
 	CapturePreview();
+	// -S2CShotAt=<song seconds>[,...] with -S2CShotDir=<dir>: a screenshot of the game view at those song times
+	// (named by the song time and the part), to review the show against the web
+	{
+		static FString ShotDir;
+		static TArray<double> ShotAt = []
+		{
+			TArray<double> T;
+			FString S;
+			FParse::Value(FCommandLine::Get(), TEXT("S2CShotDir="), ShotDir);
+			if (FParse::Value(FCommandLine::Get(), TEXT("S2CShotAt="), S, false))
+			{
+				TArray<FString> Parts;
+				S.ParseIntoArray(Parts, TEXT(","));
+				for (const FString& P : Parts) T.Add(FCString::Atod(*P));
+				T.Sort();
+			}
+			return T;
+		}();
+		if (ShotAt.Num() && !ShotDir.IsEmpty() && Playback.bPlaying && Music.SongTime >= ShotAt[0])
+		{
+			static const TCHAR* PartNames[] = { TEXT("intro"), TEXT("verse"), TEXT("pre"), TEXT("chorus"), TEXT("post"), TEXT("break"),
+				TEXT("bridge"), TEXT("dance"), TEXT("solo"), TEXT("outro"), TEXT("interlude") };
+			const FString File = ShotDir / FString::Printf(TEXT("ue-%06.2f-%s.png"), Music.SongTime, PartNames[int32(Part)]);
+			FScreenshotRequest::RequestScreenshot(File, false, false);
+			while (ShotAt.Num() && ShotAt[0] <= Music.SongTime) ShotAt.RemoveAt(0);
+		}
+	}
 	// -S2CProfileAt=<song seconds>[,<seconds>...]: a GPU profile (ProfileGPU, into the log) at those song times
 	{
 		static TArray<double> ProfileAt = []
@@ -447,27 +622,25 @@ void AS2CShowDirector::HandleKeys()
 	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	if (!PC) return;
 	if (PC->WasInputKeyJustPressed(EKeys::L)) bFanPhones = !bFanPhones;
-	if (PC->WasInputKeyJustPressed(EKeys::O))
+	// O: the music library (the song picker); V: the venue picker; Space: play / pause; N: next track
+	if (PC->WasInputKeyJustPressed(EKeys::O) && Hud) S2C::ToggleHudPanel(Hud, S2C::EHudPanel::Library);
+	if (PC->WasInputKeyJustPressed(EKeys::V) && Hud) S2C::ToggleHudPanel(Hud, S2C::EHudPanel::Venue);
+	if (PC->WasInputKeyJustPressed(EKeys::Escape) && Hud && S2C::OpenHudPanel(Hud) != S2C::EHudPanel::None) S2C::ToggleHudPanel(Hud, S2C::OpenHudPanel(Hud));
+	if (IsPlaying() && (!Hud || S2C::OpenHudPanel(Hud) == S2C::EHudPanel::None))
 	{
-		FString Path;
-		CallAudio(TEXT("OpenAudioFileDialog"), [](UFunction*, uint8*) {}, [&Path](UFunction* Fn, uint8* Mem)
-		{
-			for (TFieldIterator<FProperty> It(Fn); It; ++It) if (It->HasAnyPropertyFlags(CPF_OutParm) && !It->HasAnyPropertyFlags(CPF_ReturnParm)) ReadString(*It, Mem, Path);
-		});
-		if (!Path.IsEmpty())
-		{
-			CallAudio(TEXT("LoadAndPlay"), [&Path](UFunction* Fn, uint8* Mem)
-			{
-				for (TFieldIterator<FProperty> It(Fn); It; ++It)
-					if (FStrProperty* S = CastField<FStrProperty>(*It)) if (!It->HasAnyPropertyFlags(CPF_ReturnParm)) *S->ContainerPtrToValuePtr<FString>(Mem) = Path;
-			}, [](UFunction*, uint8*) {});
-			UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: LoadAndPlay %s"), *Path);
-		}
+		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six,
+			EKeys::Seven, EKeys::Eight, EKeys::Nine, EKeys::Zero, EKeys::Hyphen };
+		const int32 DeskOrder[] = { 0, 1, 2, 3, 4, 10, 5, 6, 7, 8, 9 };
+		for (int32 I = 0; I < UE_ARRAY_COUNT(Keys); ++I)
+			if (PC->WasInputKeyJustPressed(Keys[I])) CallPart(DeskOrder[I]);
+		if (PC->WasInputKeyJustPressed(EKeys::Tilde)) CallPart(-1);
+		// + (Shift and =, or the keypad's): the chorus's first moment, as LightPanel.jsx's Hit
+		if (PC->WasInputKeyJustPressed(EKeys::Add) || (PC->WasInputKeyJustPressed(EKeys::Equals) && (PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift)))) Hit();
 	}
-	if (PC->WasInputKeyJustPressed(EKeys::SpaceBar))
-	{
-		CallAudio(Playback.bPlaying ? TEXT("Pause") : TEXT("Play"), [](UFunction*, uint8*) {}, [](UFunction*, uint8*) {});
-	}
+
+	US2CLibrarySubsystem* Library = GetGameInstance() ? GetGameInstance()->GetSubsystem<US2CLibrarySubsystem>() : nullptr;
+	if (PC->WasInputKeyJustPressed(EKeys::SpaceBar) && Library) Library->PlayPause();
+	if (PC->WasInputKeyJustPressed(EKeys::N) && Library) Library->Next();
 	const double Step = PC->WasInputKeyJustPressed(EKeys::Right) ? 5.0 : PC->WasInputKeyJustPressed(EKeys::Left) ? -5.0 : 0.0;
 	if (Step != 0.0)
 	{
@@ -547,7 +720,7 @@ void AS2CShowDirector::InstallSongMap(const FS2CSongMap& Map, double Seconds)
 
 void AS2CShowDirector::SampleMusic(float Dt)
 {
-	const double T = Playback.SongTimeSeconds;
+	const double T = Playback.SongTimeSeconds + DisplayLead;
 	const bool bSeek = Playback.SeekEpoch != LastSeekEpoch;
 	LastSeekEpoch = Playback.SeekEpoch;
 	Music.SongTime = T;
@@ -610,6 +783,47 @@ void AS2CShowDirector::SampleMusic(float Dt)
 			: Music.Section == ES2CLightSection::Verse ? 0.5f : 0.3f;
 	}
 	Music.Energy += (EnergyTarget - Music.Energy) * FMath::Min(1.f, 2.5f * Dt);
+
+	// a part called from the desk (stage.js manual): held from when it was called, sixteen seconds to build
+	// through, its bars counted from there; the broad state is the part's BASE
+	if (ManualPart >= 0 && Playback.bPlaying)
+	{
+		static const ES2CLightSection Base[] = { ES2CLightSection::Break, ES2CLightSection::Verse, ES2CLightSection::Pre, ES2CLightSection::Chorus,
+			ES2CLightSection::Chorus, ES2CLightSection::Break, ES2CLightSection::Chorus, ES2CLightSection::Chorus, ES2CLightSection::Chorus,
+			ES2CLightSection::Break, ES2CLightSection::Verse };
+		Part = EPart(ManualPart);
+		Music.Section = Base[ManualPart];
+		Music.SectionStart = ManualAt;
+		Music.SectionProgress = FMath::Clamp((T - ManualAt) / 16.0, 0.0, 1.0);
+		PartBar = FMath::Max(0, FMath::FloorToInt((Music.Phase - ManualBeat) / 4.0));
+		ToNext = -1;
+		bNextChorus = bFinalChorus = false;
+	}
+}
+
+void AS2CShowDirector::CallPart(int32 PartIndex)
+{
+	ManualPart = FMath::Clamp(PartIndex, -1, 10);
+	ManualAt = Music.SongTime;
+	ManualBeat = Music.Phase;
+}
+
+void AS2CShowDirector::SetEffects(bool bOn)
+{
+	bEffects = bOn;
+	for (FBeamSet& Set : Beams) if (Set.Ism) Set.Ism->SetVisibility(bOn);
+	for (FFlashBank& Bank : Flashes) if (Bank.Beam) Bank.Beam->SetVisibility(bOn);
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		It->GetComponents(Isms);
+		for (UInstancedStaticMeshComponent* Ism : Isms)
+		{
+			const UStaticMesh* Mesh = Ism->GetStaticMesh();
+			if (Mesh && Mesh->GetName().StartsWith(TEXT("P_h"))) Ism->SetVisibility(bOn);
+		}
+	}
+	if (GEngine) GEngine->Exec(GetWorld(), bOn ? TEXT("r.BloomQuality 5") : TEXT("r.BloomQuality 0"));
 }
 
 // ---------------------------------------------------------------------------------------------- outputs
@@ -694,7 +908,8 @@ void AS2CShowDirector::DriveBeams(float Dt)
 	Frame.ToNext = ToNext;
 	Frame.bNextChorus = bNextChorus;
 	Frame.bFinal = bFinalChorus;
-	Frame.bMapped = Music.bFromSongMap;
+	Frame.bMapped = Music.bFromSongMap && ManualPart < 0;
+	Frame.HitT = SceneTime - HitAt;
 	Frame.Kick = Music.Kick;
 	Frame.Energy = Music.Energy;
 	Frame.Show = 1.f - House;
@@ -758,6 +973,47 @@ void AS2CShowDirector::DriveBeams(float Dt)
 		Set.Ism->BatchUpdateInstancesTransforms(0, Set.DrawTransforms, true, false, true);
 		Set.Ism->MarkRenderInstancesDirty();
 		DriveFixtureParts(Set);
+	}
+	DriveFlashes(Frame, Dt);
+}
+
+void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
+{
+	// show.js runBlinders / runStrobes, flashUnits: a lamp's level holds the larger of what it is driven to and
+	// its own decay; the face glows with it (toneMapped: false in the web), its wide beam and its light follow
+	static const FLinearColor Warm = S2C::Kelvin(2900.f), Cold = S2C::Kelvin(7500.f);
+	const float Show = Frame.Show;
+	for (FFlashBank& Bank : Flashes)
+	{
+		const float Fade = FMath::Exp(-Dt * (Bank.bBlinder ? 5.f : 30.f));
+		const bool bTint = !Bank.bBlinder && Look.Hit == 1 && Frame.Part == EPart::Chorus && Frame.PartSeconds >= .6;
+		const FLinearColor Colour = Bank.bBlinder ? Warm : bTint ? Palette[0] : Cold;
+		for (int32 I = 0; I < Bank.Level.Num(); ++I)
+		{
+			float& L = Bank.Level[I];
+			L = FMath::Max(S2C::WebRig::FlashTarget(Bank.bBlinder, I, Frame), L * Fade) * Show;
+			if (Bank.Beam)
+			{
+				const float Level = L * (Bank.bBlinder ? 1.3f * .1f : 1.5f * .06f);
+				const float Data[] = { Colour.R, Colour.G, Colour.B, Level };
+				Bank.Beam->SetCustomData(I, MakeArrayView(Data), false);
+			}
+			if (Bank.Face && I < Bank.Face->GetInstanceCount())
+			{
+				const FLinearColor Glow = Bank.bBlinder
+					? FLinearColor(.05f, .02f, .006f) * (.3f + Show) + Warm * (L * 12.f)
+					: FLinearColor(.02f, .022f, .026f) + Colour * (L * 16.f);
+				const float Data[] = { Glow.R, Glow.G, Glow.B };
+				Bank.Face->SetCustomData(I, MakeArrayView(Data), false);
+			}
+			if (Bank.Lights.IsValidIndex(I) && Bank.Lights[I])
+			{
+				Bank.Lights[I]->SetLightColor(Colour);
+				Bank.Lights[I]->SetIntensity(L * Bank.Candela);
+			}
+		}
+		if (Bank.Beam) Bank.Beam->MarkRenderInstancesDirty();
+		if (Bank.Face) Bank.Face->MarkRenderInstancesDirty();
 	}
 }
 

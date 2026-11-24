@@ -96,6 +96,8 @@ namespace
 		}
 	}
 	void SetIfEmpty(FString& Field, const FString& Value) { if (Field.IsEmpty()) Field = Value; }
+	// "3" or "3/12"
+	void SetNumber(int32& Field, const FString& Value) { if (Field <= 0) Field = FMath::Max(0, FCString::Atoi(*Value)); }
 
 	void ParseId3(FBytes Tag, FS2CTrackMeta& Out)
 	{
@@ -130,8 +132,14 @@ namespace
 			const EEnc E = D[0] < 4 ? Encs[D[0]] : EEnc::Latin1;
 			if (Id == TEXT("TIT2") || Id == TEXT("TT2")) SetIfEmpty(Out.Title, Text(Sub(D, 1), E));
 			else if (Id == TEXT("TPE1") || Id == TEXT("TP1")) SetIfEmpty(Out.Artist, Text(Sub(D, 1), E));
-			else if ((Id == TEXT("TPE2") || Id == TEXT("TP2")) && Out.Artist.IsEmpty()) Out.Artist = Text(Sub(D, 1), E);
+			else if (Id == TEXT("TPE2") || Id == TEXT("TP2"))
+			{
+				SetIfEmpty(Out.AlbumArtist, Text(Sub(D, 1), E));
+				if (Out.Artist.IsEmpty()) Out.Artist = Out.AlbumArtist;
+			}
 			else if (Id == TEXT("TALB") || Id == TEXT("TAL")) SetIfEmpty(Out.Album, Text(Sub(D, 1), E));
+			else if (Id == TEXT("TRCK") || Id == TEXT("TRK")) SetNumber(Out.Track, Text(Sub(D, 1), E));
+			else if (Id == TEXT("TPOS") || Id == TEXT("TPA")) SetNumber(Out.Disc, Text(Sub(D, 1), E));
 			else if (Id == TEXT("APIC") || Id == TEXT("PIC"))
 			{
 				int64 Q;
@@ -171,8 +179,14 @@ namespace
 			K = K.ToUpper(); V.TrimStartAndEndInline();
 			if (K == TEXT("TITLE")) SetIfEmpty(Out.Title, V);
 			else if (K == TEXT("ARTIST")) SetIfEmpty(Out.Artist, V);
-			else if (K == TEXT("ALBUMARTIST") && Out.Artist.IsEmpty()) Out.Artist = V;
+			else if (K == TEXT("ALBUMARTIST") || K == TEXT("ALBUM ARTIST"))
+			{
+				SetIfEmpty(Out.AlbumArtist, V);
+				if (Out.Artist.IsEmpty()) Out.Artist = V;
+			}
 			else if (K == TEXT("ALBUM")) SetIfEmpty(Out.Album, V);
+			else if (K == TEXT("TRACKNUMBER")) SetNumber(Out.Track, V);
+			else if (K == TEXT("DISCNUMBER")) SetNumber(Out.Disc, V);
 			else if (K == TEXT("METADATA_BLOCK_PICTURE") || K == TEXT("COVERART"))
 			{
 				TArray<uint8> Raw;
@@ -228,6 +242,7 @@ namespace
 						if (K == TEXT("INAM")) SetIfEmpty(Out.Title, V);
 						else if (K == TEXT("IART")) SetIfEmpty(Out.Artist, V);
 						else if (K == TEXT("IPRD")) SetIfEmpty(Out.Album, V);
+						else if (K == TEXT("ITRK") || K == TEXT("IPRT")) SetNumber(Out.Track, V);
 						Q += 8 + L + (L & 1);
 					}
 				}

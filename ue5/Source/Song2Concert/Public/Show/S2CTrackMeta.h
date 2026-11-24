@@ -8,7 +8,8 @@
 
 struct FS2CTrackMeta
 {
-	FString Title, Artist, Album;
+	FString Title, Artist, Album, AlbumArtist;
+	int32 Track = 0, Disc = 0;   // 0 = not tagged
 	TArray<uint8> Picture;      // encoded image (PNG/JPEG) as stored; the front cover when there are several
 	int32 PictureType = -1;
 };

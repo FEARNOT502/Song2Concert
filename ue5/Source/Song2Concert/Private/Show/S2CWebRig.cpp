@@ -93,6 +93,50 @@ double BridgeRoll(EPart Part, double ToNext, double Bpm, int32 Bar, double Phase
 	return InEight >= 6.0 ? (InEight - 6.0) / 2.0 : -1.0;
 }
 
+float FlashTarget(bool bBlinder, int32 I, const FFrame& F)
+{
+	// show.js:516-602 (the look is always set in a concert room; the desk's HIT does not exist here)
+	const double SecT = F.PartSeconds;
+	const double Prog = F.bMapped ? F.Progress : Unit(SecT / 16);
+	const int32 Bar = F.PartBar >= 0 ? F.PartBar : F.Bar;
+	auto Frac = [](double X) { return X - FMath::FloorToDouble(X); };
+	// the desk's HIT lands as the chorus's first moment does
+	if (bBlinder && F.HitT < .45) return 1.f;
+	if (!bBlinder && F.HitT < .6) return Wrap(FMath::FloorToInt(F.HitT * 20), 2) == 0 ? 1.f : 0.f;
+	if (bBlinder)
+	{
+		if (F.Part == EPart::Chorus)
+		{
+			// full on as the chorus lands, then dying away as tungsten does; a look that hits with them (hit 2)
+			// again on each bar's downbeat, the halves trading on the backbeat
+			if (SecT < .45) return 1.f;
+			if (F.Look.Hit == 2 && F.Kick > .8f) return Wrap(F.Beat, 4) == 0 ? 1.f : Wrap(F.Beat, 2) == 0 ? (I % 2 ? .7f : 0.f) : 0.f;
+			return 0.f;
+		}
+		if (F.Part == EPart::Bridge && F.Kick > .8f && Wrap(F.Beat, 4) == 0) return Wrap(I, 2) == Wrap(Bar, 2) ? 1.f : 0.f;
+		if (F.Part == EPart::Pre) return float(.3 * Unit((Prog - .75) * 4));   // the filaments swelling up over the build's end
+		if (F.Part == EPart::Dance && SecT < .45) return 1.f;
+		return 0.f;
+	}
+	if (F.Part == EPart::Chorus)
+	{
+		// a burst as the chorus opens, then a scatter of bars on the kick (hit 0) or all of them in colour (hit 1)
+		if (SecT < .6) return Wrap(FMath::FloorToInt(SecT * 20), 2) == 0 ? 1.f : 0.f;
+		if (F.Look.Hit == 0 && F.Kick > .85f) return Wrap(I * 7 + F.Beat * 3, 5) < 2 ? 1.f : 0.f;
+		if (F.Look.Hit == 1 && F.Kick > .85f) return .8f;
+		return 0.f;
+	}
+	if (F.Part == EPart::Dance && F.Kick > .85f) return 1.f;
+	if (F.Part == EPart::Pre && Prog > .85) return Frac(F.Phase * 4 + (I % 2) * .5) < .3 ? .45f : 0.f;   // sixteenths, odd against even
+	const double Roll = BridgeRoll(F.Part, F.ToNext, F.Bpm, Bar, F.Phase);
+	if (Roll >= 0)
+	{
+		const double K = FMath::Pow(2.0, 1 + FMath::Min(2, FMath::FloorToInt(Roll * 3)));
+		return Frac(F.Phase * K) < .5 ? float(.6 + .4 * Roll) : 0.f;
+	}
+	return 0.f;
+}
+
 FVector StepMover(const FFixture& S, FMover& MotorState, const FFrame& F, double Dt)
 {
 	// show.js:180-372. Web coordinates here are mapped to UE (x,z,y) centimetres.

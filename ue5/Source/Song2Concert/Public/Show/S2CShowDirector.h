@@ -10,6 +10,7 @@
 #include "GameFramework/Actor.h"
 #include "S2CPlaybackTypes.h"
 #include "Show/S2CWebRig.h"
+#include "Show/S2CSyncProbe.h"
 #include "S2CShowDirector.generated.h"
 
 class UMaterialParameterCollection;
@@ -51,6 +52,7 @@ public:
 	AS2CShowDirector();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void Tick(float DeltaSeconds) override;
 
 	/** Shared show parameters (House, Show, Time, Phase, Kick, Energy, PalA..D, RoofSky, ScreenGlow, Section). */
@@ -74,11 +76,39 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Song2Concert") TObjectPtr<UFont> ScreenSans;
 	UPROPERTY(EditAnywhere, Category = "Song2Concert") TObjectPtr<UFont> ScreenMono;
 
+	/** The output's latency up to where Windows hands the mix to the device, measured with -S2CSyncProbe
+	 *  (2026-11-24: 81 ms on the dev PC, against the audio player's 35 ms starting estimate). Set on the audio
+	 *  player at start so its song time is the song as it leaves the PC. -S2COutputLatencyMs=<ms> overrides. */
+	UPROPERTY(EditAnywhere, Category = "Song2Concert") float OutputLatencyMs = 81.f;
+	/** Draw the lights for the song time that will be heard when the frame reaches the screen (about two frames
+	 *  of the render pipeline later). */
+	UPROPERTY(EditAnywhere, Category = "Song2Concert") bool bLeadForDisplay = true;
+
 	/** For tests and screenshots: force the show as if playing at this song time (seconds), < 0 = off. */
 	UPROPERTY(EditAnywhere, Category = "Song2Concert") double PreviewSongTime = -1.0;
 
 	UFUNCTION() void HandleAudioError(FString Message);
 	UFUNCTION() void HandleSongLoaded(FString Path, double DurationSeconds);
+
+	/** Moves the view to a dome GENERAL seat (block, row, number), as the web's venue picker does. */
+	UFUNCTION(BlueprintCallable, Category = "Song2Concert") bool MoveToSeat(const FString& Block, int32 Row, int32 Num);
+	FString SeatBlock = TEXT("A25");
+	int32 SeatRow = 6, SeatNum = 4;
+	/** The loaded track as the screens show it (tags, else the file name). */
+	FString CurrentTitle, CurrentArtist, CurrentAlbum;
+
+	// --- the lighting desk (LightPanel.jsx): a part called by hand until AUTO, the HIT, the crowd's lights
+	/** -1 hands the rig back to the song; else a part (S2C::WebRig::EPart) held from now. */
+	void CallPart(int32 PartIndex);
+	int32 GetCalledPart() const { return ManualPart; }
+	int32 GetLivePart() const { return int32(Part); }
+	void Hit() { HitAt = SceneTime; }
+	bool IsPhones() const { return bFanPhones; }
+	void SetPhones(bool bOn) { bFanPhones = bOn; }
+	bool IsPlaying() const { return Playback.bPlaying; }
+	/** Scene effects (TopBar EffectsToggle): the crowd, the light shafts and the bloom. */
+	void SetEffects(bool bOn);
+	bool GetEffects() const { return bEffects; }
 
 	UFUNCTION(BlueprintPure, Category = "Song2Concert") FS2CMusicSample GetMusic() const { return Music; }
 	UFUNCTION(BlueprintPure, Category = "Song2Concert") float GetHouse() const { return House; }
@@ -114,6 +144,18 @@ private:
 		float Aperture = 0.108f;
 	};
 
+	/** The blinders (warm, at the house) and strobes (cold bars): lamp faces, a wide beam each, a real light each. */
+	struct FFlashBank
+	{
+		bool bBlinder = true;
+		TObjectPtr<UInstancedStaticMeshComponent> Beam, Face;
+		TArray<TObjectPtr<USpotLightComponent>> Lights;
+		TArray<float> Level;
+		float Candela = 0.f;
+	};
+	TArray<FFlashBank> Flashes;
+	void DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt);
+
 	void FindRig();
 	void BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
 	void DriveFixtureParts(FBeamSet& Set);
@@ -142,6 +184,15 @@ private:
 	TArray<FLinearColor> TargetPalette;
 	FString PaletteKind = TEXT("app");
 	FString ScreenDumpDirectory;
+	TUniquePtr<class S2C::FSyncProbe> SyncProbe;
+	TSharedPtr<class SS2CHud> Hud;
+	int32 ManualPart = -1;
+	double ManualAt = 0.0, ManualBeat = 0.0, HitAt = -1e9;
+	bool bEffects = true;
+	struct FHiddenInstance { TObjectPtr<UInstancedStaticMeshComponent> Ism; int32 Index = 0; FTransform Transform; };
+	TArray<FHiddenInstance> HiddenAtSeat;
+	float SmoothedDt = 1.f / 60.f;
+	double DisplayLead = 0.0;
 	int32 ScreenDumpCount = 0;
 
 	// reflection bridge to the audio subsystem / song map library (built separately)

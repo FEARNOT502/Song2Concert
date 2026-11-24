@@ -1,0 +1,176 @@
+[
+ {
+  "id": "club",
+  "name": "Club",
+  "type": "CLUB",
+  "capacity": "300 standing",
+  "descKo": "낮은 천장 · 우드 디퓨저 · 친밀한 거리",
+  "position": {
+   "label": "Front table",
+   "wet": 46,
+   "distance": "4 m",
+   "firstReflection": "+6 ms"
+  },
+  "acoustics": {
+   "rt60": "0.75 s",
+   "rt60 @125Hz": "0.63 s",
+   "bass ratio": "0.85",
+   "spaciousness": "0.14",
+   "warmth": "tight",
+   "level": "90 dB SPL"
+  },
+  "pa": {
+   "glue": 0.2,
+   "drive": 0.2
+  }
+ },
+ {
+  "id": "theater",
+  "name": "Theater",
+  "type": "THEATER",
+  "capacity": "1,766 seats",
+  "descKo": "프로시니엄 · 발코니 박스 · 짧고 또렷한 잔향",
+  "position": {
+   "label": "Mid stalls",
+   "wet": 48,
+   "distance": "14 m",
+   "firstReflection": "+16 ms"
+  },
+  "acoustics": {
+   "rt60": "1.28 s",
+   "rt60 @125Hz": "1.31 s",
+   "bass ratio": "1.01",
+   "spaciousness": "0.39",
+   "warmth": "neutral",
+   "level": "96 dB SPL"
+  },
+  "pa": {
+   "glue": 0.15,
+   "drive": 0.12
+  }
+ },
+ {
+  "id": "concerthall",
+  "name": "Concert Hall",
+  "type": "CONCERT HALL · VINEYARD",
+  "capacity": "2,036 seats",
+  "descKo": "빈야드 테라스 · 반사판 · 완전 자연 음향",
+  "position": {
+   "label": "Terrace block",
+   "wet": 52,
+   "distance": "13 m",
+   "firstReflection": "+12 ms"
+  },
+  "acoustics": {
+   "rt60": "2.02 s",
+   "rt60 @125Hz": "2.59 s",
+   "bass ratio": "1.20",
+   "spaciousness": "0.31",
+   "warmth": "warm",
+   "level": "86 dB SPL"
+  },
+  "pa": {
+   "glue": 0,
+   "drive": 0
+  }
+ },
+ {
+  "id": "gymnastic-arena",
+  "name": "KSPO DOME",
+  "type": "INDOOR ARENA",
+  "capacity": "~15,000 venue capacity",
+  "position": {
+   "label": "FOH",
+   "wet": 58,
+   "distance": "42 m",
+   "firstReflection": "+35 ms"
+  },
+  "acoustics": {
+   "rt60": "2.63 s",
+   "rt60 @125Hz": "3.13 s",
+   "bass ratio": "1.14",
+   "spaciousness": "0.02",
+   "warmth": "warm",
+   "level": "Modeled PA"
+  },
+  "pa": {
+   "glue": 0.24,
+   "drive": 0.18
+  }
+ },
+ {
+  "id": "arena",
+  "name": "Arena",
+  "type": "ARENA",
+  "capacity": "22,500 seats",
+  "descKo": "라인 어레이 PA · 대형 아레나 · FOH 자리",
+  "position": {
+   "label": "FOH, floor",
+   "wet": 60,
+   "distance": "36 m",
+   "firstReflection": "+44 ms"
+  },
+  "acoustics": {
+   "rt60": "2.64 s",
+   "rt60 @125Hz": "3.16 s",
+   "bass ratio": "1.14",
+   "spaciousness": "0.71",
+   "warmth": "warm",
+   "level": "104 dB SPL"
+  },
+  "pa": {
+   "glue": 0.25,
+   "drive": 0.2
+  }
+ },
+ {
+  "id": "dome",
+  "name": "Dome",
+  "type": "DOMED STADIUM",
+  "capacity": "45,000 (concert)",
+  "descKo": "에어 서포트 돔 · 124만 m³ · 가장 긴 잔향",
+  "position": {
+   "label": "FOH, field",
+   "wet": 62,
+   "distance": "56 m",
+   "firstReflection": "+84 ms"
+  },
+  "acoustics": {
+   "rt60": "3.63 s",
+   "rt60 @125Hz": "6.26 s",
+   "bass ratio": "1.50",
+   "spaciousness": "0.74",
+   "warmth": "warm",
+   "level": "100 dB SPL"
+  },
+  "pa": {
+   "glue": 0.3,
+   "drive": 0.25
+  }
+ },
+ {
+  "id": "stadium",
+  "name": "Stadium",
+  "type": "OPEN STADIUM",
+  "capacity": "90,000 seats",
+  "descKo": "관중석만 지붕 · 피치는 개방 · 가장 건조",
+  "position": {
+   "label": "FOH, pitch",
+   "wet": 56,
+   "distance": "66 m",
+   "firstReflection": "+112 ms"
+  },
+  "acoustics": {
+   "rt60": "2.15 s",
+   "rt60 @125Hz": "2.67 s",
+   "bass ratio": "1.18",
+   "spaciousness": "0.74",
+   "warmth": "warm",
+   "level": "105 dB SPL"
+  },
+  "pa": {
+   "glue": 0.3,
+   "drive": 0.25
+  }
+ }
+]

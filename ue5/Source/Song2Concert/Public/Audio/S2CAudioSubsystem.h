@@ -31,6 +31,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio") void SetWetPercent(float P = 62.f);
     UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio") void SetVolume(float V = 0.85f);
     UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio") FS2CPlaybackState GetPlaybackState() const;
+    /** Whether the loaded track was taken for a live recording (its tags, live.js) and the dome runs live mode. */
+    UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio") bool IsLiveTrack() const;
     UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio")
     bool GetAnalysisPcm(TArray<float>& OutMono, int32& OutSampleRate) const;
 

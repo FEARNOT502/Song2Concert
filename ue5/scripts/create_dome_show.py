@@ -44,6 +44,13 @@ FIXTURES = {
 }
 
 
+# lamp-face prototype: (kind, half angle rad, beam length m, real light candela at full)  (show.js flashUnits)
+FLASH = {
+    "I_DG1_47": ("blinder", 0.42, 40.0, 60000.0),
+    "I_DG1_49": ("strobe", 0.60, 24.0, 45000.0),
+}
+
+
 def log(msg):
     unreal.log("[dome-show] " + msg)
 
@@ -321,6 +328,19 @@ def fixture_lens_material():
     return mat
 
 
+def flash_face_material():
+    """Blinder lamps / strobe bars: unlit, the per-instance colour the director writes (custom data 0-2)."""
+    mat = new_material("M_S2C_FlashFace")
+    _set(mat, {"shading_model": unreal.MaterialShadingModel.MSM_UNLIT, "used_with_instanced_static_meshes": True,
+               "used_with_nanite": True})
+    col = MEL.create_material_expression(mat, unreal.MaterialExpressionPerInstanceCustomData3Vector, -400, 0)
+    col.set_editor_property("data_index", 0)
+    MEL.connect_material_property(col, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(mat)
+    LIB.save_loaded_asset(mat)
+    return mat
+
+
 def _set(obj, props):
     for k, v in props.items():
         obj.set_editor_property(k, v)
@@ -534,6 +554,44 @@ def main():
             comp.set_custom_data_value(i, 4, aperture, False)
             comp.set_custom_data_value(i, 5, softness, False)
         stats[kind] = len(xs)
+
+    # blinders and strobes (concert-production.js flashUnits, show.js runBlinders / runStrobes): the lamp faces are
+    # the venue's I_DG1_47 (blinders, 4) and I_DG1_49 (strobes, 4); each unit gets the web's wide beam (wash, soft
+    # .95) 25 cm in front of its face and a real light at the house; AS2CShowDirector drives all three
+    flash = spawn(unreal.StaticMeshActor, unreal.Vector(0, 0, 0), label="Show_Flash", tags=["S2C.Flash"])
+    face_mat = flash_face_material()
+    flash_faces = {}
+    for a in actors.get_all_level_actors():
+        for c in a.get_components_by_class(unreal.InstancedStaticMeshComponent):
+            m = c.get_editor_property("static_mesh")
+            if m and m.get_name() in FLASH:
+                flash_faces[m.get_name()] = c
+    for proto, (kind, half, length, candela) in FLASH.items():
+        faces = instances[proto]["transforms"]
+        comp = add_ism(flash, "Flash_" + kind, cone)
+        comp.set_material(0, beam_mat)
+        comp.set_num_custom_data_floats(6)
+        comp.set_editor_property("cast_shadow", False)
+        comp.set_editor_property("component_tags", [unreal.Name(kind)])
+        xs = []
+        for i, t in enumerate(faces):
+            rot = web_quat(t[3:7])
+            fwd = rot.rotate_vector(unreal.Vector(0, 1, 0))   # the face's web +Z (three's lookAt) is UE +Y
+            loc = ue(*t[:3]) + fwd * 25.0
+            radius = 1.12 * (0.16 + length * math.tan(half))
+            xs.append(unreal.Transform(location=loc, rotation=rot.rotator(), scale=unreal.Vector(length, radius, radius)))
+            spot(loc, loc + fwd * 1000.0, candela, math.degrees(half), "Show_%s_%d" % (kind.capitalize(), i),
+                 ["S2C.FlashLight", kind], radius=7000.0, inner=0.35)
+        comp.add_instances(xs, False, True)
+        for i in range(len(xs)):
+            comp.set_custom_data_value(i, 4, 0.16, False)
+            comp.set_custom_data_value(i, 5, 0.95, False)
+        face = flash_faces.get(proto)
+        if face is None:
+            raise RuntimeError("no instanced mesh for %s" % proto)
+        face.set_material(0, face_mat)
+        face.set_num_custom_data_floats(3)
+        stats["flash_" + kind] = len(xs)
 
     # lightsticks and phone torches
     sticks = spawn(unreal.StaticMeshActor, unreal.Vector(0, 0, 0), label="Show_Lightsticks", tags=["S2C.Sticks"])
