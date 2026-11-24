@@ -1,0 +1,315 @@
+#include "Audio/S2CAudioSubsystem.h"
+#include "S2CAudioRender.h"
+#include "S2CAudioSynthComponent.h"
+
+#include "Async/Async.h"
+#include "AudioDeviceHandle.h"
+#include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/World.h"
+#include "HAL/PlatformTime.h"
+#include "Misc/Paths.h"
+#include "Widgets/SWindow.h"
+
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#include "Windows/AllowWindowsPlatformTypes.h"
+THIRD_PARTY_INCLUDES_START
+#include <shobjidl.h>
+#include <wrl/client.h>
+THIRD_PARTY_INCLUDES_END
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
+
+namespace
+{
+constexpr TCHAR ImpulseFile[] = TEXT("NonAssets/IR/tokyo-dome-general.wav");
+
+void AdvanceEpoch(FS2CPlaybackState& Playback)
+{
+    Playback.SeekEpoch = Playback.SeekEpoch == MAX_int32 ? MIN_int32 : Playback.SeekEpoch + 1;
+}
+
+#if PLATFORM_WINDOWS
+struct FScopedFileDialogCom
+{
+    HRESULT Result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ~FScopedFileDialogCom() { if (SUCCEEDED(Result)) CoUninitialize(); }
+};
+#endif
+}
+
+bool US2CAudioSubsystem::OpenAudioFileDialog(FString& OutPath)
+{
+    check(IsInGameThread());
+    OutPath.Reset();
+
+#if PLATFORM_WINDOWS
+    const UGameViewportClient* Viewport = GetGameInstance()->GetGameViewportClient();
+    const TSharedPtr<SWindow> Window = Viewport ? Viewport->GetWindow() : nullptr;
+    const auto Native = Window ? Window->GetNativeWindow() : nullptr;
+    const HWND Owner = Native ? static_cast<HWND>(Native->GetOSWindowHandle()) : nullptr;
+    if (!Owner)
+    {
+        OnPlaybackError.Broadcast(TEXT("The game window is unavailable for the audio file dialog."));
+        return false;
+    }
+
+    FScopedFileDialogCom Com;
+    Microsoft::WRL::ComPtr<IFileOpenDialog> Dialog;
+    HRESULT Result = Com.Result;
+    if (SUCCEEDED(Result))
+    {
+        Result = CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(Dialog.GetAddressOf()));
+    }
+    constexpr COMDLG_FILTERSPEC Filters[] = {{L"FLAC / WAV (*.flac; *.wav)", L"*.flac;*.wav"}};
+    if (SUCCEEDED(Result)) Result = Dialog->SetFileTypes(UE_ARRAY_COUNT(Filters), Filters);
+    if (SUCCEEDED(Result)) Result = Dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    if (SUCCEEDED(Result)) Result = Dialog->SetTitle(L"Open audio for Tokyo Dome");
+    if (SUCCEEDED(Result)) Result = Dialog->Show(Owner);
+    if (Result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;
+
+    Microsoft::WRL::ComPtr<IShellItem> Item;
+    if (SUCCEEDED(Result)) Result = Dialog->GetResult(Item.GetAddressOf());
+    PWSTR Path = nullptr;
+    if (SUCCEEDED(Result)) Result = Item->GetDisplayName(SIGDN_FILESYSPATH, &Path);
+    if (SUCCEEDED(Result) && Path) OutPath = Path;
+    CoTaskMemFree(Path);
+    if (!OutPath.IsEmpty()) return true;
+
+    OnPlaybackError.Broadcast(FString::Printf(TEXT("Windows could not open the audio file dialog (0x%08x)."), uint32(Result)));
+#else
+    OnPlaybackError.Broadcast(TEXT("The audio file dialog is currently available on Windows."));
+#endif
+    return false;
+}
+
+bool US2CAudioSubsystem::LoadAndPlay(const FString& Path)
+{
+    check(IsInGameThread());
+    if (Path.IsEmpty())
+    {
+        OnPlaybackError.Broadcast(TEXT("Choose a FLAC or WAV file."));
+        return false;
+    }
+    const FString Absolute = FPaths::ConvertRelativePathToFull(Path);
+    const FString Extension = FPaths::GetExtension(Absolute).ToLower();
+    if ((Extension != TEXT("flac") && Extension != TEXT("wav")) || !FPaths::FileExists(Absolute))
+    {
+        OnPlaybackError.Broadcast(FString::Printf(TEXT("Cannot open audio file: %s"), *Absolute));
+        return false;
+    }
+
+    const uint64 Request = ++LoadSerial;
+    const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
+    const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile);
+    Async(EAsyncExecution::ThreadPool, [Weak, Request, Absolute, IRPath]()
+    {
+        FString Error;
+        TSharedRef<S2CAudio::FTrack> Decoded = MakeShared<S2CAudio::FTrack>();
+        TArray<float> IR;
+        const bool bDecoded = S2CAudio::DecodeTrack(Absolute, *Decoded, Error)
+            && S2CAudio::DecodeImpulse(IRPath, IR, Error);
+        AsyncTask(ENamedThreads::GameThread, [Weak, Request, Absolute, Decoded, bDecoded,
+            IR = MoveTemp(IR), Error = MoveTemp(Error)]() mutable
+        {
+            US2CAudioSubsystem* Self = Weak.Get();
+            if (!Self || Self->LoadSerial != Request) return;
+            if (bDecoded) Self->BeginRenderPreparation(Request, Absolute, Decoded, MoveTemp(IR));
+            else Self->OnPlaybackError.Broadcast(Error);
+        });
+    });
+    return true;
+}
+
+void US2CAudioSubsystem::BeginRenderPreparation(uint64 Request, const FString& Path,
+    TSharedPtr<const S2CAudio::FTrack> NewTrack, TArray<float>&& IR)
+{
+    // Build the temporary UObjects on the game thread. The native effect does
+    // not retain them; its CPU-heavy FFT partitions are initialized off-thread.
+    auto Reverb = S2CAudio::MakeConvolution(MoveTemp(IR));
+    const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
+    Async(EAsyncExecution::ThreadPool, [Weak, Request, Path, NewTrack, Reverb = MoveTemp(Reverb)]() mutable
+    {
+        S2CAudio::InitConvolution(*Reverb);
+        auto Ready = MakeShared<S2CAudio::FGenerator>(NewTrack.ToSharedRef(), MoveTemp(Reverb));
+        AsyncTask(ENamedThreads::GameThread, [Weak, Request, Path, NewTrack, Ready = MoveTemp(Ready)]() mutable
+        {
+            if (US2CAudioSubsystem* Self = Weak.Get(); Self && Self->LoadSerial == Request)
+            {
+                Self->FinishLoad(Path, NewTrack, MoveTemp(Ready));
+            }
+        });
+    });
+}
+
+void US2CAudioSubsystem::FinishLoad(const FString& Path, TSharedPtr<const S2CAudio::FTrack> NewTrack,
+    TSharedPtr<S2CAudio::FGenerator> NewGenerator)
+{
+    const UWorld* World = GetWorld();
+    if (!World || !World->GetAudioDevice().IsValid())
+    {
+        OnPlaybackError.Broadcast(TEXT("The game world has no available audio device."));
+        return;
+    }
+
+    DisposeSynth();
+    Track = MoveTemp(NewTrack);
+    Generator = MoveTemp(NewGenerator);
+    Generator->SetMix(WetPercent, Volume);
+    AdvanceEpoch(Transport);
+    Transport.FilePath = Path;
+    Transport.DurationSeconds = Track->Duration();
+    Transport.bPlaying = true;
+    StartFrame = 0;
+    Transport.SongTimeSeconds = LastReportedSeconds = 0;
+    UpdateTransport();
+    if (!EnsureSynth())
+    {
+        Transport.bPlaying = false;
+        UpdateTransport();
+        OnPlaybackError.Broadcast(TEXT("The audio synth could not start."));
+        return;
+    }
+    OnSongLoaded.Broadcast(Transport.FilePath, Transport.DurationSeconds);
+}
+
+bool US2CAudioSubsystem::EnsureSynth()
+{
+    if (IsValid(Synth) && Synth->IsRegistered() && Synth->IsActive()) return true;
+    UWorld* World = GetWorld();
+    if (!World || !World->GetAudioDevice().IsValid()) return false;
+
+    DisposeSynth();
+    Synth = NewObject<US2CAudioSynthComponent>(this);
+    Synth->SetGenerator(Generator);
+    Synth->RegisterComponentWithWorld(World);
+    Synth->Start();
+    return Synth->IsActive();
+}
+
+void US2CAudioSubsystem::DisposeSynth()
+{
+    if (IsValid(Synth))
+    {
+        Synth->Stop();
+        Synth->DestroyComponent();
+        Synth->SetGenerator(nullptr);
+    }
+    Synth = nullptr;
+}
+
+void US2CAudioSubsystem::Deinitialize()
+{
+    ++LoadSerial;
+    DisposeSynth();
+    Generator.Reset();
+    Track.Reset();
+    Transport = {};
+    Super::Deinitialize();
+}
+
+void US2CAudioSubsystem::UpdateTransport()
+{
+    ++TransportSerial;
+    if (Generator) Generator->SetTransport(TransportSerial, StartFrame, Transport.bPlaying);
+}
+
+void US2CAudioSubsystem::Play()
+{
+    check(IsInGameThread());
+    if (!Track) return;
+    const FS2CPlaybackState State = GetPlaybackState();
+    if (State.bPlaying && IsValid(Synth) && Synth->IsRegistered() && Synth->IsActive()) return;
+
+    const bool bRestart = State.SongTimeSeconds >= FMath::Max(0.0, Transport.DurationSeconds - .05);
+    if (bRestart) AdvanceEpoch(Transport);
+    Transport.SongTimeSeconds = LastReportedSeconds = bRestart ? 0 : State.SongTimeSeconds;
+    StartFrame = FMath::RoundToInt64(Transport.SongTimeSeconds * S2CAudio::PlaybackRate);
+    Transport.bPlaying = true;
+    UpdateTransport();
+    if (!EnsureSynth())
+    {
+        Transport.bPlaying = false;
+        UpdateTransport();
+        OnPlaybackError.Broadcast(TEXT("The audio synth could not start."));
+    }
+}
+
+void US2CAudioSubsystem::Pause()
+{
+    check(IsInGameThread());
+    if (!Transport.bPlaying) return;
+    Transport.SongTimeSeconds = GetPlaybackState().SongTimeSeconds;
+    StartFrame = FMath::RoundToInt64(Transport.SongTimeSeconds * S2CAudio::PlaybackRate);
+    Transport.bPlaying = false;
+    UpdateTransport();
+}
+
+void US2CAudioSubsystem::Seek(double Seconds)
+{
+    check(IsInGameThread());
+    if (!Track || !FMath::IsFinite(Seconds)) return;
+    const bool bWasPlaying = GetPlaybackState().bPlaying;
+    StartFrame = FMath::RoundToInt64(FMath::Clamp(Seconds, 0.0, Track->Duration()) * S2CAudio::PlaybackRate);
+    Transport.SongTimeSeconds = LastReportedSeconds = double(StartFrame) / S2CAudio::PlaybackRate;
+    Transport.bPlaying = bWasPlaying && StartFrame < Track->NumFrames();
+    AdvanceEpoch(Transport);
+    UpdateTransport();
+}
+
+void US2CAudioSubsystem::SetWetPercent(float P)
+{
+    check(IsInGameThread());
+    if (FMath::IsFinite(P)) WetPercent = FMath::Clamp(P, 0.f, 100.f);
+    if (Generator) Generator->SetMix(WetPercent, Volume);
+}
+
+void US2CAudioSubsystem::SetVolume(float V)
+{
+    check(IsInGameThread());
+    if (FMath::IsFinite(V)) Volume = FMath::Clamp(V, 0.f, 1.f);
+    if (Generator) Generator->SetMix(WetPercent, Volume);
+}
+
+FS2CPlaybackState US2CAudioSubsystem::GetPlaybackState() const
+{
+    check(IsInGameThread());
+    return GetPlaybackStateAt(FPlatformTime::Cycles64());
+}
+
+FS2CPlaybackState US2CAudioSubsystem::GetPlaybackStateAt(uint64 Now) const
+{
+    FS2CPlaybackState State = Transport;
+    S2CAudio::FClockSnapshot Render;
+    if (!Transport.bPlaying || !Generator || !Generator->ReadClock(Render)
+        || Render.Serial != TransportSerial || !Render.bPlaying)
+    {
+        if (Transport.bPlaying) State.SongTimeSeconds = LastReportedSeconds;
+        return State;
+    }
+
+    const double Elapsed = Now > Render.Cycles ? FPlatformTime::ToSeconds64(Now - Render.Cycles) : 0.0;
+    const double Latency = FMath::IsFinite(OutputLatencyOffsetSec)
+        ? FMath::Clamp(OutputLatencyOffsetSec, 0.0, .25) : .035;
+    const double Audible = double(Render.Frame) / S2CAudio::PlaybackRate + Elapsed - Latency;
+    const double LastRendered = double(Render.EndFrame) / S2CAudio::PlaybackRate;
+    LastReportedSeconds = FMath::Clamp(Audible, LastReportedSeconds, FMath::Max(LastReportedSeconds, LastRendered));
+    State.SongTimeSeconds = LastReportedSeconds;
+    State.bPlaying = State.SongTimeSeconds < State.DurationSeconds;
+    return State;
+}
+
+bool US2CAudioSubsystem::GetAnalysisPcm(TArray<float>& OutMono, int32& OutSampleRate) const
+{
+    check(IsInGameThread());
+    if (!Track)
+    {
+        OutMono.Reset();
+        OutSampleRate = 0;
+        return false;
+    }
+    OutMono = Track->Mono;
+    OutSampleRate = S2CAudio::AnalysisRate;
+    return true;
+}

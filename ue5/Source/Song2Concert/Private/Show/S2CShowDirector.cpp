@@ -1,0 +1,859 @@
+#include "Show/S2CShowDirector.h"
+
+#include "Analysis/S2CSongMap.h"
+#include "Audio/S2CAudioSubsystem.h"
+#include "Async/Async.h"
+
+#include "Song2Concert.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/LocalFogVolumeComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "Components/SpotLightComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
+#include "Misc/Paths.h"
+#include "UnrealClient.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
+#include "Kismet/KismetMaterialLibrary.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "UObject/UnrealType.h"
+#include "Show/S2CScreenArt.h"
+#include "Show/S2CPalette.h"
+#include "Components/RectLightComponent.h"
+#include "TextureResource.h"
+#include "Show/S2CTrackMeta.h"
+#include "Engine/Font.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Components/StaticMeshComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Kismet/KismetRenderingLibrary.h"
+#include "TimerManager.h"
+#include "UObject/ConstructorHelpers.h"
+
+// Web units are metres with +Y up; UE is cm with +Z up: web (x, y, z) -> UE (x, z, y) * 100.
+using namespace S2C::WebRig;
+
+static FVector WebToUE(double X, double Y, double Z) { return FVector(X * 100.0, Z * 100.0, Y * 100.0); }
+
+static FLinearColor Hex(uint32 Rgb)
+{
+	return FLinearColor(FColor((Rgb >> 16) & 0xff, (Rgb >> 8) & 0xff, Rgb & 0xff));   // sRGB -> linear
+}
+
+static ES2CLightSection SectionFromName(const FString& Name)
+{
+	// songmap.js LIGHT: intro/outro/break -> break, pre -> pre, chorus/post/dance/bridge/solo -> chorus, else verse
+	const FString N = Name.ToLower();
+	if (N == TEXT("chorus") || N == TEXT("post") || N == TEXT("dance") || N == TEXT("bridge") || N == TEXT("solo")) return ES2CLightSection::Chorus;
+	if (N == TEXT("pre")) return ES2CLightSection::Pre;
+	if (N == TEXT("break") || N == TEXT("intro") || N == TEXT("outro")) return ES2CLightSection::Break;
+	return ES2CLightSection::Verse;
+}
+
+namespace
+{
+	struct FPreviewCaptureCue
+	{
+		const TCHAR* Name;
+		double Start;
+	};
+
+	constexpr FPreviewCaptureCue PreviewCaptureCues[] = {
+		{TEXT("chorus"), 28.0}, {TEXT("verse"), 0.0}, {TEXT("pre"), 14.0}, {TEXT("break"), 38.0}
+	};
+	constexpr double PreviewCaptureTime = 4.25;
+}
+
+// ---------------------------------------------------------------------------------------------- reflection
+
+static bool ReadNumber(const FProperty* P, const void* Container, double& Out)
+{
+	if (const FNumericProperty* N = CastField<FNumericProperty>(P))
+	{
+		const void* V = N->ContainerPtrToValuePtr<void>(Container);
+		Out = N->IsFloatingPoint() ? N->GetFloatingPointPropertyValue(V) : double(N->GetSignedIntPropertyValue(V));
+		return true;
+	}
+	return false;
+}
+
+static bool ReadString(const FProperty* P, const void* Container, FString& Out)
+{
+	if (const FStrProperty* S = CastField<FStrProperty>(P)) { Out = *S->ContainerPtrToValuePtr<FString>(Container); return true; }
+	if (const FNameProperty* N = CastField<FNameProperty>(P)) { Out = N->ContainerPtrToValuePtr<FName>(Container)->ToString(); return true; }
+	if (const FEnumProperty* E = CastField<FEnumProperty>(P))
+	{
+		const int64 V = E->GetUnderlyingProperty()->GetSignedIntPropertyValue(E->ContainerPtrToValuePtr<void>(Container));
+		Out = E->GetEnum()->GetNameStringByValue(V);
+		return true;
+	}
+	return false;
+}
+
+
+struct FParams
+{
+	UFunction* Fn = nullptr;
+	uint8* Mem = nullptr;
+	explicit FParams(UFunction* InFn) : Fn(InFn)
+	{
+		Mem = static_cast<uint8*>(FMemory::Malloc(FMath::Max<int32>(1, Fn->ParmsSize), Fn->GetMinAlignment()));
+		FMemory::Memzero(Mem, Fn->ParmsSize);
+		for (TFieldIterator<FProperty> It(Fn); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) It->InitializeValue_InContainer(Mem);
+	}
+	~FParams()
+	{
+		for (TFieldIterator<FProperty> It(Fn); It && It->HasAnyPropertyFlags(CPF_Parm); ++It) It->DestroyValue_InContainer(Mem);
+		FMemory::Free(Mem);
+	}
+};
+
+UObject* AS2CShowDirector::AudioSubsystem() const
+{
+	static UClass* Cls = nullptr;
+	if (!Cls) Cls = FindObject<UClass>(nullptr, TEXT("/Script/Song2Concert.S2CAudioSubsystem"));
+	UGameInstance* GI = GetGameInstance();
+	return (Cls && GI) ? GI->GetSubsystemBase(Cls) : nullptr;
+}
+
+bool AS2CShowDirector::CallAudio(FName Function, TFunctionRef<void(UFunction*, uint8*)> SetArgs, TFunctionRef<void(UFunction*, uint8*)> ReadOut) const
+{
+	UObject* Obj = AudioSubsystem();
+	UFunction* Fn = Obj ? Obj->FindFunction(Function) : nullptr;
+	if (!Fn) return false;
+	FParams P(Fn);
+	SetArgs(Fn, P.Mem);
+	Obj->ProcessEvent(Fn, P.Mem);
+	ReadOut(Fn, P.Mem);
+	return true;
+}
+
+// ---------------------------------------------------------------------------------------------- lifecycle
+
+AS2CShowDirector::AS2CShowDirector()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PrePhysics;
+	Palette = { Hex(0xFF9745), Hex(0xC86BFF), Hex(0x7FB8FF), Hex(0xFFD08A) };
+	// engine faces (the web's fonts are not in the repository): Roboto has a CJK fallback for Korean/Japanese titles
+	static ConstructorHelpers::FObjectFinder<UFont> Sans(TEXT("/Engine/EngineFonts/Roboto.Roboto"));
+	static ConstructorHelpers::FObjectFinder<UFont> Mono(TEXT("/Engine/EngineFonts/DroidSansMono.DroidSansMono"));
+	ScreenSans = Sans.Object;
+	ScreenMono = Mono.Object;
+}
+
+void AS2CShowDirector::BeginPlay()
+{
+	Super::BeginPlay();
+	if (Palette.Num() < 4) Palette = { Hex(0xFF9745), Hex(0xC86BFF), Hex(0x7FB8FF), Hex(0xFFD08A) };
+	TargetPalette = Palette;
+	// -S2CPreview=<seconds>: run the show as if a song were playing from there (captures, tests)
+	FParse::Value(FCommandLine::Get(), TEXT("S2CPreview="), PreviewSongTime);
+	FParse::Value(FCommandLine::Get(), TEXT("S2CCaptureDir="), CaptureDirectory);
+	FParse::Value(FCommandLine::Get(), TEXT("S2CCapturePrefix="), CapturePrefix);
+	bFanPhones = FParse::Param(FCommandLine::Get(), TEXT("S2CFanPhones"));
+	// -S2CPlay=<file>: load and play that file through the audio player on the first frame (tests without the dialog)
+	FParse::Value(FCommandLine::Get(), TEXT("S2CPlay="), AutoPlayPath);
+	FParse::Value(FCommandLine::Get(), TEXT("S2CScreenDump="), ScreenDumpDirectory);
+	Look = MakeLook(TEXT(""), TEXT(""));
+	FindRig();
+	UpdateScreens(FString());
+	if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem()))
+	{
+		Audio->OnPlaybackError.AddDynamic(this, &AS2CShowDirector::HandleAudioError);
+		Audio->OnSongLoaded.AddDynamic(this, &AS2CShowDirector::HandleSongLoaded);
+	}
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %d beam sets, %d house spots, %d key lights, %d mover lights, fog %s, audio %s"),
+		Beams.Num(), HouseSpots.Num(), KeyLights.Num(), MoverLights.Num(), Fog ? TEXT("yes") : TEXT("no"),
+		AudioSubsystem() ? TEXT("found") : TEXT("not built yet"));
+}
+
+void AS2CShowDirector::HandleAudioError(FString Message)
+{
+	UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: audio error: %s"), *Message);
+}
+
+void AS2CShowDirector::HandleSongLoaded(FString Path, double DurationSeconds)
+{
+	// Audio's public contract supplies the path; the tags are read from the file here (web metadata.js).
+	// The look is seeded from what the walls show, title|artist (stage.js songLook).
+	FS2CTrackMeta Meta;
+	S2C::ReadTrackMeta(Path, Meta);
+	Look = MakeLook(S2C::DisplayTitle(Path, Meta), Meta.Artist);
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: song loaded %s (%.2fs) title '%s' artist '%s' picture %d bytes"), *Path, DurationSeconds,
+		*S2C::DisplayTitle(Path, Meta), *Meta.Artist, Meta.Picture.Num());
+	UpdateScreens(Path);
+}
+
+void AS2CShowDirector::UpdateScreens(const FString& Path)
+{
+	if (ScreenMids.Num() == 0) return;
+	const FString Covers = FPaths::ProjectContentDir() / TEXT("NonAssets/Screens");
+	S2C::FSleeve Sleeve;
+	S2C::FScreenText Text;
+	// art.js install: the rig takes its colours from a real picture, the app's own palette otherwise
+	S2C::FPalette Pal = S2C::AppPalette();
+	if (Path.IsEmpty())
+	{
+		// art.js idleSleeve: before a file is loaded, the app's mark small on black
+		S2C::LoadSleeveFile(Covers / TEXT("cover-idle.png"), Sleeve);
+	}
+	else
+	{
+		FS2CTrackMeta Meta;
+		S2C::ReadTrackMeta(Path, Meta);
+		// a file's own picture, else the drawn sleeve the app gives a file without one (App.jsx cover: 'blueRoom')
+		if (Meta.Picture.Num() && S2C::DecodeSleeve(Meta.Picture, Sleeve)) Pal = S2C::ExtractPalette(Sleeve);
+		else S2C::LoadSleeveFile(Covers / TEXT("cover-blueRoom.png"), Sleeve);
+		Text.Label = TEXT("NOW PLAYING");
+		Text.Title = S2C::DisplayTitle(Path, Meta);
+		Text.Artist = Meta.Artist;
+		// art.js labelColor: the lead colour at full brightness, a quarter of the way to white
+		const FLinearColor A = Pal.A / FMath::Max(1e-4f, Pal.A.GetMax());
+		Text.Accent = FMath::Lerp(A, FLinearColor::White, .25f);
+		Text.Accent.A = 1.f;
+	}
+	TargetPalette = { Pal.A, Pal.B, Pal.C, Pal.D };
+	PaletteKind = Pal.Kind;
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: palette %s a #%s b #%s c #%s d #%s"), *Pal.Kind, *Pal.A.ToFColor(true).ToHex(),
+		*Pal.B.ToFColor(true).ToHex(), *Pal.C.ToFColor(true).ToHex(), *Pal.D.ToFColor(true).ToHex());
+	if (!Sleeve.IsValid())
+	{
+		UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: no sleeve for the screens (%s)"), *Covers);
+		return;
+	}
+	const S2C::FScreenFonts Fonts{ ScreenSans, ScreenMono };
+	for (int32 I = 0; I < ScreenMids.Num(); ++I)
+	{
+		if (!S2C::DrawScreen(this, ScreenTargets[I], Sleeve, Text, Fonts))
+		{
+			UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: screen %d not drawn"), I);
+			continue;
+		}
+		ScreenMids[I]->SetScalarParameterValue(TEXT("Expo"), Sleeve.Expo());
+	}
+	// stage.js applyArt: the main wall's light takes the average of what it shows (regionColor: the sRGB
+	// average, linearised), normalised for its colour, its brightest channel times the sleeve's grading for its level
+	int32 Main = INDEX_NONE;
+	for (int32 I = 0; I < ScreenAspects.Num(); ++I) if (Main == INDEX_NONE || ScreenAspects[I] > ScreenAspects[Main]) Main = I;
+	if (ScreenLight && Main != INDEX_NONE)
+	{
+		TArray<FColor> Px;
+		if (FTextureRenderTargetResource* Res = ScreenTargets[Main]->GameThread_GetRenderTargetResource(); Res && Res->ReadPixels(Px) && Px.Num())
+		{
+			double R = 0, G = 0, B = 0;
+			int32 N = 0;
+			for (int32 i = 0; i < Px.Num(); i += 7) { R += Px[i].R; G += Px[i].G; B += Px[i].B; ++N; }
+			const FLinearColor Avg = FLinearColor::FromSRGBColor(FColor(uint8(R / N + .5), uint8(G / N + .5), uint8(B / N + .5)));
+			const float Max = FMath::Max3(Avg.R, Avg.G, Avg.B);
+			ScreenLightTint = Avg / FMath::Max(.05f, Max);
+			ScreenLightTint.A = 1.f;
+			ScreenLightLum = Max * Sleeve.Expo();
+			UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: screen light tint #%s level %.3f"), *ScreenLightTint.ToFColor(true).ToHex(), ScreenLightLum);
+		}
+		float Bright = 1.85f;
+		if (ScreenMids[Main]->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Bright")), Bright)) ScreenLightBright = Bright;
+	}
+	if (!ScreenDumpDirectory.IsEmpty())
+	{
+		const int32 Shot = ScreenDumpCount++;
+		GetWorldTimerManager().SetTimerForNextTick([this, Shot]()
+		{
+			for (int32 I = 0; I < ScreenTargets.Num(); ++I)
+			{
+				UKismetRenderingLibrary::ExportRenderTarget(this, ScreenTargets[I], ScreenDumpDirectory, FString::Printf(TEXT("screen-%d-%d.png"), Shot, I));
+			}
+		});
+	}
+}
+
+void AS2CShowDirector::FindRig()
+{
+	TMap<FName, UInstancedStaticMeshComponent*> FixtureMeshes;
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		AActor* A = *It;
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		A->GetComponents(Isms);
+		if (A->ActorHasTag(TEXT("S2C.Beams")))
+		{
+			for (UInstancedStaticMeshComponent* Ism : Isms)
+			{
+				if (Ism->ComponentTags.Num() == 0) continue;
+				FBeamSet Set;
+				Set.Ism = Ism;
+				Set.Kind = Ism->ComponentTags[0];
+				for (const FName& Tag : Ism->ComponentTags)
+				{
+					FString K, V;
+					if (Tag.ToString().Split(TEXT("="), &K, &V))
+					{
+						if (K == TEXT("aperture")) Set.Aperture = FCString::Atof(*V);
+					}
+				}
+				for (int32 i = 0; i < Ism->GetInstanceCount(); ++i)
+				{
+					FTransform T;
+					Ism->GetInstanceTransform(i, T, true);
+					Set.Origin.Add(T.GetLocation());
+					const FVector Optical = Set.Kind == TEXT("stand4f") ? T.GetRotation().GetUpVector() : T.GetRotation().GetRightVector();
+					Set.Dir.Add(Optical);
+					Set.Scale.Add(T.GetScale3D());
+					Set.DrawTransforms.Add(T);
+				}
+				Beams.Add(MoveTemp(Set));
+			}
+		}
+		else
+		{
+			for (UInstancedStaticMeshComponent* Ism : Isms)
+			{
+				const UStaticMesh* Mesh = Ism->GetStaticMesh();
+				if (Mesh && Mesh->GetName().StartsWith(TEXT("I_"))) FixtureMeshes.Add(Mesh->GetFName(), Ism);
+			}
+		}
+		TArray<USpotLightComponent*> Spots;
+		A->GetComponents(Spots);
+		for (USpotLightComponent* S : Spots)
+		{
+			if (A->ActorHasTag(TEXT("S2C.HouseSpot"))) HouseSpots.Add({ S, S->Intensity });
+			if (A->ActorHasTag(TEXT("S2C.KeyLight"))) KeyLights.Add(S);
+			if (A->ActorHasTag(TEXT("S2C.MoverLight"))) MoverLights.Add(S);
+		}
+		if (A->ActorHasTag(TEXT("S2C.Fog"))) Fog = A->FindComponentByClass<UExponentialHeightFogComponent>();
+		if (A->ActorHasTag(TEXT("S2C.ScreenLight"))) ScreenLight = A->FindComponentByClass<URectLightComponent>();
+		if (A->ActorHasTag(TEXT("S2C.Screen")))
+		{
+			// an LED wall (create_dome_screens.py): its face material takes the drawn content as "Art"
+			float Aspect = 16.f / 9.f;
+			for (const FName& Tag : A->Tags)
+			{
+				FString K, V;
+				if (Tag.ToString().Split(TEXT("="), &K, &V) && K == TEXT("aspect")) Aspect = FCString::Atof(*V);
+			}
+			UStaticMeshComponent* Face = A->FindComponentByClass<UStaticMeshComponent>();
+			UMaterialInstanceDynamic* Mid = Face ? Face->CreateDynamicMaterialInstance(0) : nullptr;
+			if (Mid)
+			{
+				UTextureRenderTarget2D* Target = S2C::MakeScreenTarget(this, Aspect);
+				Mid->SetTextureParameterValue(TEXT("Art"), Target);
+				ScreenMids.Add(Mid);
+				ScreenTargets.Add(Target);
+				ScreenAspects.Add(Aspect);
+			}
+		}
+		if (A->ActorHasTag(TEXT("S2C.LocalHaze")))
+		{
+			if (auto* Volume = A->FindComponentByClass<ULocalFogVolumeComponent>()) LocalHaze.Add(Volume);
+		}
+	}
+	for (FBeamSet& Set : Beams) BindFixtureParts(Set, FixtureMeshes);
+	MoverLights.Sort([](const USpotLightComponent& L, const USpotLightComponent& R) { return L.GetOwner()->GetName() < R.GetOwner()->GetName(); });
+}
+
+void AS2CShowDirector::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	const float Dt = FMath::Clamp(DeltaSeconds, 0.f, 0.1f);
+	SceneTime += Dt;
+	if (!AutoPlayPath.IsEmpty() && SceneTime > 1.0)
+	{
+		const FString Path = AutoPlayPath;
+		AutoPlayPath.Reset();
+		const bool bCalled = CallAudio(TEXT("LoadAndPlay"), [&Path](UFunction* Fn, uint8* Mem)
+		{
+			for (TFieldIterator<FProperty> It(Fn); It; ++It)
+				if (FStrProperty* S = CastField<FStrProperty>(*It)) if (!It->HasAnyPropertyFlags(CPF_ReturnParm)) *S->ContainerPtrToValuePtr<FString>(Mem) = Path;
+		}, [](UFunction*, uint8*) {});
+		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: -S2CPlay %s (%s)"), *Path, bCalled ? TEXT("sent") : TEXT("no audio player"));
+	}
+	HandleKeys();
+	ReadPlayback(Dt);
+	AnalyseIfNeeded();
+	SampleMusic(Dt);
+	// stage.js: house += (target - house) * min(1, 1.4 dt), target 0 while playing
+	const float Target = Playback.bPlaying ? 0.f : 1.f;
+	House += (Target - House) * FMath::Min(1.f, 1.4f * Dt);
+	UpdateFanLights(Dt);
+	for (int32 K = 0; K < 4 && TargetPalette.Num() >= 4; ++K) Palette[K] = FMath::Lerp(Palette[K], TargetPalette[K], FMath::Min(1.f, 2.2f * Dt));
+	ApplyParameters();
+	DriveBeams(Dt);
+	DriveLights();
+	CapturePreview();
+	// -S2CProfileAt=<song seconds>[,<seconds>...]: a GPU profile (ProfileGPU, into the log) at those song times
+	{
+		static TArray<double> ProfileAt = []
+		{
+			TArray<double> T;
+			FString S;
+			if (FParse::Value(FCommandLine::Get(), TEXT("S2CProfileAt="), S, false))
+			{
+				TArray<FString> Parts;
+				S.ParseIntoArray(Parts, TEXT(","));
+				for (const FString& P : Parts) T.Add(FCString::Atod(*P));
+			}
+			return T;
+		}();
+		if (ProfileAt.Num() && Playback.bPlaying && Music.SongTime >= ProfileAt[0])
+		{
+			UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: ProfileGPU at song %.2f s (section %d)"), Music.SongTime, int32(Music.Section));
+			ProfileAt.RemoveAt(0);
+			GEngine->Exec(GetWorld(), TEXT("ProfileGPU"));
+		}
+	}
+
+	if (SceneTime >= NextShowLog)
+	{
+		NextShowLog = SceneTime + 5.0;
+		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector t=%.1f song=%.2f playing=%d house=%.3f section=%d phase=%.2f kick=%.2f energy=%.2f map=%d"),
+			SceneTime, Music.SongTime, Playback.bPlaying, House, int32(Music.Section), Music.Phase, Music.Kick, Music.Energy, Music.bFromSongMap);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------- playback
+
+void AS2CShowDirector::ReadPlayback(float Dt)
+{
+	if (PreviewSongTime >= 0.0)
+	{
+		Playback.bPlaying = true;
+		if (!CaptureDirectory.IsEmpty())
+		{
+			const int32 Index = FMath::Min(CaptureCue, int32(UE_ARRAY_COUNT(PreviewCaptureCues)) - 1);
+			Playback.SongTimeSeconds = PreviewCaptureCues[Index].Start
+				+ FMath::Min(PreviewCaptureTime, SceneTime - CaptureCueStartedAt);
+		}
+		else
+		{
+			Playback.SongTimeSeconds = PreviewSongTime + SceneTime;
+		}
+		return;
+	}
+	const bool bOk = CallAudio(TEXT("GetPlaybackState"), [](UFunction*, uint8*) {}, [this](UFunction* Fn, uint8* Mem)
+	{
+		const FStructProperty* Ret = CastField<FStructProperty>(Fn->GetReturnProperty());
+		if (Ret && Ret->Struct == FS2CPlaybackState::StaticStruct()) Playback = *Ret->ContainerPtrToValuePtr<FS2CPlaybackState>(Mem);
+	});
+	if (!bOk) Playback = FS2CPlaybackState();
+}
+
+void AS2CShowDirector::HandleKeys()
+{
+	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	if (!PC) return;
+	if (PC->WasInputKeyJustPressed(EKeys::L)) bFanPhones = !bFanPhones;
+	if (PC->WasInputKeyJustPressed(EKeys::O))
+	{
+		FString Path;
+		CallAudio(TEXT("OpenAudioFileDialog"), [](UFunction*, uint8*) {}, [&Path](UFunction* Fn, uint8* Mem)
+		{
+			for (TFieldIterator<FProperty> It(Fn); It; ++It) if (It->HasAnyPropertyFlags(CPF_OutParm) && !It->HasAnyPropertyFlags(CPF_ReturnParm)) ReadString(*It, Mem, Path);
+		});
+		if (!Path.IsEmpty())
+		{
+			CallAudio(TEXT("LoadAndPlay"), [&Path](UFunction* Fn, uint8* Mem)
+			{
+				for (TFieldIterator<FProperty> It(Fn); It; ++It)
+					if (FStrProperty* S = CastField<FStrProperty>(*It)) if (!It->HasAnyPropertyFlags(CPF_ReturnParm)) *S->ContainerPtrToValuePtr<FString>(Mem) = Path;
+			}, [](UFunction*, uint8*) {});
+			UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: LoadAndPlay %s"), *Path);
+		}
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::SpaceBar))
+	{
+		CallAudio(Playback.bPlaying ? TEXT("Pause") : TEXT("Play"), [](UFunction*, uint8*) {}, [](UFunction*, uint8*) {});
+	}
+	const double Step = PC->WasInputKeyJustPressed(EKeys::Right) ? 5.0 : PC->WasInputKeyJustPressed(EKeys::Left) ? -5.0 : 0.0;
+	if (Step != 0.0)
+	{
+		const double To = FMath::Max(0.0, Playback.SongTimeSeconds + Step);
+		CallAudio(TEXT("Seek"), [To](UFunction* Fn, uint8* Mem)
+		{
+			for (TFieldIterator<FProperty> It(Fn); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+				if (FNumericProperty* N = CastField<FNumericProperty>(*It)) if (N->IsFloatingPoint() && !It->HasAnyPropertyFlags(CPF_ReturnParm)) N->SetFloatingPointPropertyValue(N->ContainerPtrToValuePtr<void>(Mem), To);
+		}, [](UFunction*, uint8*) {});
+	}
+}
+
+void AS2CShowDirector::AnalyseIfNeeded()
+{
+	if (Playback.FilePath.IsEmpty() || Playback.FilePath == AnalysedPath) return;
+	static double NextTry = 0.0;
+	if (SceneTime < NextTry) return;
+	NextTry = SceneTime + 1.0;
+
+	TArray<float> Mono;
+	int32 Rate = 0;
+	bool bReady = false;
+	CallAudio(TEXT("GetAnalysisPcm"), [](UFunction*, uint8*) {}, [&](UFunction* Fn, uint8* Mem)
+	{
+		for (TFieldIterator<FProperty> It(Fn); It; ++It)
+		{
+			if (It->HasAnyPropertyFlags(CPF_ReturnParm)) { if (const FBoolProperty* B = CastField<FBoolProperty>(*It)) bReady = B->GetPropertyValue_InContainer(Mem); continue; }
+			if (const FArrayProperty* A = CastField<FArrayProperty>(*It)) Mono = *A->ContainerPtrToValuePtr<TArray<float>>(Mem);
+			else { double V; if (ReadNumber(*It, Mem, V)) Rate = int32(V); }
+		}
+	});
+	if (!bReady || Mono.Num() == 0 || Rate <= 0) return;
+	AnalysedPath = Playback.FilePath;
+	bHaveMap = false;
+
+	// songmap.js analyzeSong, ported in Analysis/ (matches the web on six reference vectors); run off the game
+	// thread as the web runs it in a worker, then installed on the game thread
+	const FString Path = AnalysedPath;
+	TWeakObjectPtr<AS2CShowDirector> Self(this);
+	Async(EAsyncExecution::ThreadPool, [Self, Path, Mono = MoveTemp(Mono), Rate]()
+	{
+		const double T0 = FPlatformTime::Seconds();
+		TSharedRef<FS2CSongMap> Map = MakeShared<FS2CSongMap>();
+		US2CSongMapLibrary::AnalyzeSong(Mono, Rate, *Map);
+		const double Took = FPlatformTime::Seconds() - T0;
+		AsyncTask(ENamedThreads::GameThread, [Self, Path, Map, Took]()
+		{
+			if (Self.IsValid() && Self->AnalysedPath == Path) Self->InstallSongMap(*Map, Took);
+		});
+	});
+}
+
+void AS2CShowDirector::InstallSongMap(const FS2CSongMap& Map, double Seconds)
+{
+	auto ToD = [](const TArray<float>& A) { TArray<double> O; O.Reserve(A.Num()); for (float V : A) O.Add(V); return O; };
+	MapBeats = ToD(Map.Beats);
+	MapDownbeats = ToD(Map.Downbeats);
+	MapKicks = ToD(Map.Kicks);
+	MapEnergy = Map.Energy;
+	MapBpm = Map.Bpm;
+	MapSections.Reset();
+	for (const FS2CSongSection& S : Map.Sections)
+	{
+		FSection O;
+		O.Start = S.Start;
+		O.End = S.End;
+		O.Light = SectionFromName(!S.Light.IsEmpty() ? S.Light : S.Role);
+		O.Part = PartFromName(!S.Role.IsEmpty() ? S.Role : S.Kind);
+		O.bFinal = S.bFinal;
+		MapSections.Add(O);
+	}
+	bHaveMap = MapBeats.Num() >= 16;
+	LastKickIndex = -1;
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: song map %s: bpm %.2f, %d beats, %d downbeats, %d kicks, %d sections (%.2fs)"),
+		bHaveMap ? TEXT("ready") : TEXT("too short, fallback"), MapBpm, MapBeats.Num(), MapDownbeats.Num(), MapKicks.Num(), MapSections.Num(), Seconds);
+}
+
+void AS2CShowDirector::SampleMusic(float Dt)
+{
+	const double T = Playback.SongTimeSeconds;
+	const bool bSeek = Playback.SeekEpoch != LastSeekEpoch;
+	LastSeekEpoch = Playback.SeekEpoch;
+	Music.SongTime = T;
+	PartBar = -1;
+	ToNext = -1;
+	bNextChorus = bFinalChorus = false;
+	float EnergyTarget = 0.3f;
+	Music.Kick *= FMath::Exp(-6.f * Dt);
+
+	if (bHaveMap && Playback.bPlaying)
+	{
+		Music.bFromSongMap = true;
+		Music.Bpm = MapBpm > 0 ? MapBpm : 120.0;
+		const int32 N = MapBeats.Num();
+		const int32 Bi = Algo::UpperBound(MapBeats, T) - 1;
+		if (Bi < 0) Music.Phase = (T - MapBeats[0]) * Music.Bpm / 60.0;
+		else if (Bi + 1 < N) Music.Phase = Bi + (T - MapBeats[Bi]) / FMath::Max(1e-3, MapBeats[Bi + 1] - MapBeats[Bi]);
+		else Music.Phase = (N - 1) + FMath::Min(1.0, (T - MapBeats[N - 1]) * Music.Bpm / 60.0);
+		Music.Bar = FMath::Max(0, int32(Algo::UpperBound(MapDownbeats, T)) - 1);
+		// beat.js: a kick only when the index moved on by one and it was less than 0.12 s ago
+		const int32 Ki = Algo::UpperBound(MapKicks, T) - 1;
+		if (!bSeek && Ki == LastKickIndex + 1 && Ki >= 0 && T - MapKicks[Ki] < 0.12) Music.Kick = 1.f;
+		LastKickIndex = Ki;
+		if (MapEnergy.IsValidIndex(Bi)) EnergyTarget = 0.25f + 0.75f * MapEnergy[Bi];
+		const FSection* Sec = MapSections.FindByPredicate([T](const FSection& S) { return S.End > T; });
+		if (!Sec && MapSections.Num()) Sec = &MapSections.Last();
+		if (Sec)
+		{
+			Music.Section = Sec->Light;
+			Music.SectionStart = Sec->Start;
+			Part = Sec->Part;
+			bFinalChorus = Sec->bFinal;
+			PartBar = FMath::Max(0, Music.Bar - int32(Algo::UpperBound(MapDownbeats, Sec->Start + .05)) + 1);
+			const int32 Next = int32(Sec - MapSections.GetData()) + 1;
+			if (MapSections.IsValidIndex(Next))
+			{
+				ToNext = MapSections[Next].Start - T;
+				bNextChorus = MapSections[Next].Light == ES2CLightSection::Chorus;
+			}
+			Music.SectionProgress = FMath::Clamp((T - Sec->Start) / FMath::Max(0.1, Sec->End - Sec->Start), 0.0, 1.0);
+		}
+	}
+	else
+	{
+		// no map (or paused): the web's fallback, a 120 BPM count and the 24-bar cycle verse 8, pre 4, chorus 8, break 4
+		Music.bFromSongMap = false;
+		Music.Bpm = 120.0;
+		const double NewPhase = Playback.bPlaying ? T * 2.0 : Music.Phase + Dt * 2.0;
+		if (Playback.bPlaying && FMath::FloorToInt(NewPhase) != FMath::FloorToInt(Music.Phase)) Music.Kick = 1.f;
+		Music.Phase = NewPhase;
+		Music.Bar = FMath::FloorToInt(Music.Phase / 4.0);
+		const int32 InCycle = ((Music.Bar % 24) + 24) % 24;
+		Music.Section = InCycle < 8 ? ES2CLightSection::Verse : InCycle < 12 ? ES2CLightSection::Pre : InCycle < 20 ? ES2CLightSection::Chorus : ES2CLightSection::Break;
+		const int32 Start = InCycle < 8 ? 0 : InCycle < 12 ? 8 : InCycle < 20 ? 12 : 20, Len = InCycle < 8 ? 8 : InCycle < 12 ? 4 : InCycle < 20 ? 8 : 4;
+		const double CycleStart = (Music.Bar - InCycle + Start) * 2.0;
+		Music.SectionStart = CycleStart;
+		Part = InCycle < 8 ? EPart::Verse : InCycle < 12 ? EPart::Pre : InCycle < 20 ? EPart::Chorus : EPart::Break;
+		Music.SectionProgress = FMath::Clamp((Music.Phase / 4.0 - (Music.Bar - InCycle + Start)) / Len, 0.0, 1.0);
+		EnergyTarget = !Playback.bPlaying ? 0.3f : Music.Section == ES2CLightSection::Chorus ? 0.95f : Music.Section == ES2CLightSection::Pre ? 0.7f
+			: Music.Section == ES2CLightSection::Verse ? 0.5f : 0.3f;
+	}
+	Music.Energy += (EnergyTarget - Music.Energy) * FMath::Min(1.f, 2.5f * Dt);
+}
+
+// ---------------------------------------------------------------------------------------------- outputs
+
+float AS2CShowDirector::BeamHaze() const
+{
+	const float Show = 1.f - House;
+	return 0.10f + 0.90f * Show;  // stage.js house haze multiplier
+}
+
+void AS2CShowDirector::UpdateFanLights(float Dt)
+{
+	// stage.js:415-446. New scene on a section change, at the section's
+	// four/eight-bar boundaries, or after twenty seconds without a new scene.
+	const bool bQuick = Part == EPart::Chorus || Part == EPart::Post || Part == EPart::Bridge
+		|| Part == EPart::Dance || Part == EPart::Solo;
+	const int32 Slot = FMath::FloorToInt(double(PartBar >= 0 ? PartBar : Music.Bar) / (bQuick ? 4 : 8));
+	const double Progress = Music.bFromSongMap ? Music.SectionProgress
+		: FMath::Clamp((Music.SongTime - Music.SectionStart) / 16.0, 0.0, 1.0);
+	if (FanPart != Part || FanSlot != Slot || FanCueAge > 20.0)
+	{
+		PreviousFanProgress = FanPart != Part ? FanProgress : -1.0;
+		PreviousFanPart = FanPart;
+		FanPart = Part;
+		FanSlot = Slot;
+		++FanScene;
+		FanCueAge = 0.0;
+	}
+	FanProgress = Progress;
+	FanCueAge += Dt;
+	const int32 Beat = FMath::FloorToInt(Music.Phase);
+	if (Beat != FanBeat)
+	{
+		FanBeat = Beat;
+		if (Part == EPart::Pre && (Progress >= .5 || Beat % 2 == 0))
+		{
+			++FanStep;
+			FanStepAt = Music.Phase;
+			FanStepLength = Progress >= .5 ? 1.0 : 2.0;
+		}
+	}
+}
+
+void AS2CShowDirector::ApplyParameters()
+{
+	if (!ShowParameters) return;
+	const float Show = 1.f - House;
+	auto S = [this](const TCHAR* N, float V) { UKismetMaterialLibrary::SetScalarParameterValue(this, ShowParameters, FName(N), V); };
+	auto V = [this](const TCHAR* N, const FLinearColor& C) { UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(N), C); };
+	S(TEXT("House"), House);
+	S(TEXT("Show"), Show);
+	S(TEXT("BeamHaze"), BeamHaze());
+	S(TEXT("Time"), float(FMath::Fmod(SceneTime, 3600.0)));
+	S(TEXT("Phase"), float(FMath::Fmod(Music.Phase, 4096.0)));
+	S(TEXT("Kick"), Music.Kick * Show);
+	S(TEXT("Energy"), Music.Energy * (1.f - 0.8f * House));
+	S(TEXT("Section"), float(uint8(Music.Section)));
+	S(TEXT("RoofSky"), 0.06f + 0.94f * House);                             // dome.js uSky
+	S(TEXT("ScreenGlow"), FMath::Clamp(0.6f * Music.Kick + 0.3f * Music.Energy, 0.f, 1.f) * Show);
+	const float Blend = FMath::SmoothStep(0.f, 2.f, float(FanCueAge));
+	const float PreviousProgress = float(PreviousFanProgress >= 0.0 ? PreviousFanProgress : FanProgress);
+	const float StepTime = float(FMath::Clamp((Music.Phase - FanStepAt) / FanStepLength, 0.0, 1.0));
+	const float Roll = float(BridgeRoll(Part, ToNext, Music.Bpm, PartBar >= 0 ? PartBar : Music.Bar, Music.Phase));
+	V(TEXT("FanCue"), FLinearColor(float(FanPart), float(PreviousFanPart), float(FanScene), Blend));
+	V(TEXT("FanMotion"), FLinearColor(float(Music.Phase), float(FMath::Max(0, FanBeat)), float(FanProgress), PreviousProgress));
+	V(TEXT("FanChase"), FLinearColor(float(FanStep), StepTime, Roll, bFanPhones ? 1.f : 0.f));
+	V(TEXT("FanSong"), FLinearColor(Music.Kick * Show, Music.Energy * (1.f - 0.8f * House), float(Look.Sticks), 0.f));
+	V(TEXT("PalA"), Palette[0]); V(TEXT("PalB"), Palette[1]); V(TEXT("PalC"), Palette[2]); V(TEXT("PalD"), Palette[3]);
+}
+
+void AS2CShowDirector::DriveBeams(float Dt)
+{
+	S2C::WebRig::FFrame Frame;
+	Frame.Part = Part;
+	Frame.Beat = FMath::Max(0, FMath::FloorToInt(Music.Phase));
+	Frame.Phase = Music.Phase;
+	Frame.Bar = Music.Bar;
+	Frame.PartBar = PartBar;
+	Frame.Bpm = Music.Bpm;
+	Frame.PartSeconds = FMath::Max(0.0, Music.SongTime - Music.SectionStart);
+	Frame.Progress = Music.SectionProgress;
+	Frame.ToNext = ToNext;
+	Frame.bNextChorus = bNextChorus;
+	Frame.bFinal = bFinalChorus;
+	Frame.bMapped = Music.bFromSongMap;
+	Frame.Kick = Music.Kick;
+	Frame.Energy = Music.Energy;
+	Frame.Show = 1.f - House;
+	Frame.Palette = MakeArrayView(Palette);
+	Frame.Look = Look;
+
+	for (FBeamSet& Set : Beams)
+	{
+		if (!Set.Ism) continue;
+		for (int32 I = 0; I < Set.Fixtures.Num(); ++I)
+		{
+			FPose& P = Set.Fixtures[I];
+			const FFixture& S = P.Fixture;
+			if (S.Kind == EFixture::Stand)
+			{
+				// dome-stand-lights.js:25-32. This bank uses scene time and the coarse section.
+				const double Angle = FMath::Atan2(S.Mount.X, S.Mount.Y - 8100.0);
+				const bool bChorus = Music.Section == ES2CLightSection::Chorus;
+				const FVector Target = bChorus
+					? WebToUE(FMath::Sin(SceneTime * .8 + I) * 22, 26, StageZ + FMath::Cos(SceneTime * .8 + I) * 3)
+					: WebToUE(FMath::Sin(Angle) * 30, 56, 81 + FMath::Cos(Angle) * 30);
+				Set.Dir[I] = FMath::Lerp(Set.Dir[I], (Target - S.Mount).GetSafeNormal(), FMath::Min(1.f, Dt * 2)).GetSafeNormal();
+				P.Mover.Colour = Palette[I % 2 ? 0 : 2];
+				P.Mover.Level = (bChorus ? .9f + .4f * Music.Kick : Music.Section == ES2CLightSection::Pre ? .5f : .18f) * Frame.Show;
+			}
+			else
+			{
+				Set.Dir[I] = StepMover(S, P.Mover, Frame, Dt);
+			}
+
+			const FVector Dir = Set.Dir[I];
+			const FVector Initial = S.HomeAim;
+			const double Pan = FMath::Atan2(Dir.Y, Dir.X) - FMath::Atan2(Initial.Y, Initial.X);
+			P.PanDelta = FQuat(FVector::UpVector, Pan);
+			P.HeadDelta = FQuat::FindBetweenNormals(P.PanDelta.RotateVector(Initial), Dir) * P.PanDelta;
+			P.PosedHead = S.Mount + P.PanDelta.RotateVector(P.HeadPivot - S.Mount);
+			Set.Origin[I] = P.PosedHead + P.HeadDelta.RotateVector(P.RestLens - P.HeadPivot);
+
+			const float Level = P.Mover.Level * BeamGain * (S.BeamGain / .58f);
+			FVector Size = Set.Scale[I];
+			// Keep the web's optical angle. Limit the drawn proxy to a conservative
+			// room envelope; finer occlusion against the scene is per pixel.
+			const FVector OriginM = Set.Origin[I] / 100.0;
+			const FVector Min(-110, -35, -1), Max(110, 198, 63);
+			for (int32 Axis = 0; Axis < 3; ++Axis)
+			{
+				if (FMath::Abs(Dir[Axis]) > .001)
+				{
+					Size.X = FMath::Min(Size.X, FMath::Max(1.0, ((Dir[Axis] < 0 ? Min : Max)[Axis] - OriginM[Axis]) / Dir[Axis]));
+				}
+			}
+			const double Fraction = Size.X / Set.Scale[I].X;
+			Size.Y = Size.Z = FMath::Lerp(Set.Aperture * 1.12, Size.Y, Fraction);
+			if (Level < .002f) Size = FVector(.001);
+			Set.DrawTransforms[I] = FTransform(FRotationMatrix::MakeFromX(Dir).ToQuat(), Set.Origin[I], Size);
+
+			const FLinearColor C = P.Mover.Colour;
+			const float Data[] = {C.R, C.G, C.B, Level};
+			Set.Ism->SetCustomData(I, MakeArrayView(Data), false);
+		}
+		Set.Ism->BatchUpdateInstancesTransforms(0, Set.DrawTransforms, true, false, true);
+		Set.Ism->MarkRenderInstancesDirty();
+		DriveFixtureParts(Set);
+	}
+}
+
+void AS2CShowDirector::DriveLights()
+{
+	const float Show = 1.f - House;
+	for (auto& [Light, Full] : HouseSpots) if (Light) Light->SetIntensity(Full * House);
+	const FLinearColor Warm = FLinearColor::MakeFromColorTemperature(4600.f);
+	for (int32 I = 0; I < KeyLights.Num(); ++I)
+	{
+		if (!KeyLights[I]) continue;
+		const float Mix = Music.Section == ES2CLightSection::Chorus ? .37f : .18f;
+		const float Trim = Music.Section == ES2CLightSection::Break ? .82f : 1.f + .32f * Music.Energy;
+		KeyLights[I]->SetLightColor(FMath::Lerp(Warm, Palette[I % 2], Mix));
+		KeyLights[I]->SetIntensity(KeyCandela * Show * Trim);
+	}
+
+	const FBeamSet* Spots = Beams.FindByPredicate([](const FBeamSet& Set) { return Set.Kind == TEXT("spot"); });
+	for (int32 I = 0; Spots && I < MoverLights.Num(); ++I)
+	{
+		const int32 K = (I * Spots->Origin.Num()) / MoverLights.Num();
+		if (!MoverLights[I] || !Spots->Fixtures.IsValidIndex(K)) continue;
+		const FMover& M = Spots->Fixtures[K].Mover;
+		MoverLights[I]->SetWorldLocationAndRotation(Spots->Origin[K], FRotationMatrix::MakeFromX(Spots->Dir[K]).ToQuat());
+		MoverLights[I]->SetLightColor(M.Colour);
+		// Aimed into the roof the pool lands on the bright membrane close to the camera's view
+		// and blew out to a hard white disc; keep a dim pool there, full level on the floor and stands.
+		const float Up = FMath::SmoothStep(0.f, .45f, float(Spots->Dir[K].Z));
+		MoverLights[I]->SetIntensity(MoverCandela * FMath::Min(M.Level, 1.f) * .34f * FMath::Lerp(1.f, .22f, Up));
+	}
+
+	if (Fog)
+	{
+		const float Haze = BeamHaze();
+		Fog->SetFogDensity(.0004f + .0031f * Haze);
+		Fog->SetVolumetricFogExtinctionScale(.65f + 1.6f * Haze);
+		const FLinearColor Stage = FMath::Lerp(Palette[0], Palette[1], .5f + .5f * FMath::Sin(.3f * float(SceneTime)));
+		Fog->SetFogInscatteringColor(Stage * (.011f * Haze * Show)
+			+ FLinearColor(.010f, .009f, .008f) * House);
+	}
+	if (ScreenLight)
+	{
+		// stage.js frame(): rect.intensity = lum * uBright * lightPower (.82) * (0.9 + 0.2 glow) * (1 - 0.45 house) * 1.6,
+		// glow = clamp(0.6 kick + 0.3 energy) * (1 - house); three's RectAreaLight intensity is luminance (nits)
+		const float Glow = FMath::Clamp(.6f * Music.Kick + .3f * Music.Energy, 0.f, 1.f) * Show;
+		ScreenLight->SetLightColor(ScreenLightTint);
+		static const float Scale = [] { float S = 1.f; FParse::Value(FCommandLine::Get(), TEXT("S2CScreenLightScale="), S); return S; }();
+		ScreenLight->SetIntensity(Scale * ScreenLightLum * ScreenLightBright * .82f * (.9f + .2f * Glow) * (1.f - .45f * House) * 1.6f);
+	}
+	if (FMath::Abs(BeamHaze() - LastLocalHaze) > .02f)
+	{
+		LastLocalHaze = BeamHaze();
+		for (ULocalFogVolumeComponent* Volume : LocalHaze)
+		{
+			if (!Volume) continue;
+			Volume->SetRadialFogExtinction(.035f * LastLocalHaze);
+			Volume->SetHeightFogExtinction(.045f * LastLocalHaze);
+		}
+	}
+}
+
+void AS2CShowDirector::CapturePreview()
+{
+	if (CaptureDirectory.IsEmpty() || PreviewSongTime < 0.0 || CaptureCue >= UE_ARRAY_COUNT(PreviewCaptureCues))
+	{
+		return;
+	}
+	const double Elapsed = SceneTime - CaptureCueStartedAt;
+	const UGameViewportClient* Client = GetWorld()->GetGameViewport();
+	const FStatUnitData* StatUnit = Client ? Client->GetStatUnitData() : nullptr;
+	if (StatUnit && Elapsed >= 2.5 && !bPreviewShotRequested && StatUnit->RawGPUFrameTime[0] > 0.f)
+	{
+		CaptureGpuSamples.Add(StatUnit->RawGPUFrameTime[0]);
+	}
+	if (Elapsed >= PreviewCaptureTime && !bPreviewShotRequested)
+	{
+		const FString File = FPaths::Combine(CaptureDirectory,
+			FString::Printf(TEXT("%s-%s.png"), *CapturePrefix, PreviewCaptureCues[CaptureCue].Name));
+		FScreenshotRequest::RequestScreenshot(File, false, false);
+		bPreviewShotRequested = true;
+
+		CaptureGpuSamples.Sort();
+		const int32 Count = CaptureGpuSamples.Num();
+		const float Median = Count > 0 ? CaptureGpuSamples[Count / 2] : 0.f;
+		UE_LOG(LogSong2Concert, Display, TEXT("BeamCapture %s at song=%.3f section=%d gpu=%.3f ms median=%.3f ms samples=%d"),
+			PreviewCaptureCues[CaptureCue].Name, Music.SongTime, int32(Music.Section),
+			StatUnit ? StatUnit->GPUFrameTime[0] : 0.f, Median, Count);
+		UE_LOG(LogSong2Concert, Display, TEXT("FanCapture %s mode=%s part=%d scene=%d phase=%.2f step=%d"),
+			PreviewCaptureCues[CaptureCue].Name, bFanPhones ? TEXT("phone") : TEXT("stick"),
+			int32(FanPart), FanScene, Music.Phase, FanStep);
+	}
+	if (bPreviewShotRequested && Elapsed > PreviewCaptureTime + 0.6)
+	{
+		++CaptureCue;
+		CaptureCueStartedAt = SceneTime;
+		CaptureGpuSamples.Reset();
+		bPreviewShotRequested = false;
+	}
+}

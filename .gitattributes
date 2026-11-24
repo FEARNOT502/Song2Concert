@@ -1,0 +1,7 @@
+# Unreal binaries and large test data (Git LFS)
+*.uasset filter=lfs diff=lfs merge=lfs -text
+*.umap filter=lfs diff=lfs merge=lfs -text
+docs/ue5/analysis/vectors/*.raw filter=lfs diff=lfs merge=lfs -text
+docs/ue5/audio-impl/fixtures/*.wav filter=lfs diff=lfs merge=lfs -text
+ue5/Content/NonAssets/**/*.wav filter=lfs diff=lfs merge=lfs -text
+ue5/Content/NonAssets/**/*.png filter=lfs diff=lfs merge=lfs -text

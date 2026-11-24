@@ -17,3 +17,22 @@ dist
 # unanchored form also matched src/three/venues/, which is app code.
 /venues/
 BACKGROUND_SWAP_PROMPT.md
+
+# Local UE5 and baseline output
+/.ue5-local/
+/ue5/.vs/
+/ue5/Binaries/
+/ue5/Build/Windows/FileOpenOrder/
+/ue5/DerivedDataCache/
+/ue5/Intermediate/
+/ue5/Saved/
+/ue5/*.sln
+
+# Tracked despite the *.wav / *.flac rules: the Tokyo Dome IR the app ships, and the audio test fixtures
+!/ue5/Content/NonAssets/IR/*.wav
+!/docs/ue5/audio-impl/fixtures/*.wav
+!/docs/ue5/audio-impl/fixtures/*.flac
+# Local build products of the song map comparison harness
+/docs/ue5/analysis/*.exe
+/docs/ue5/analysis/*.obj
+/docs/ue5/analysis/*.pdb
