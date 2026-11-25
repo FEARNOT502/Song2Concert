@@ -20,23 +20,14 @@ def log(msg):
 
 # ------------------------------------------------------------------ masters
 
-def show_level_for(mesh_name, facts, textures, kind):
-    """How much of a slot's own light stays on while a song plays (house = 0).
-
-    The building (structure meshes "S_*": stand faces, concourses, vomitories, passages, ring and ceiling lenses) goes
-    dark; screens and displays (textured, or the LED screen panels), the stage LED strips and the equipment's own
-    indicators (instanced "I_*") keep theirs. The user asked for the concourse and vomitory lights to be off in the show.
-    """
-    # fixture lenses (truss/floor movers, 4F beams, blinders, strobes, footlights): dark glass in the show, the beam's
-    # own hot spot at the lens (M_S2C_Beam) is the light; full with the house up as before
-    if "lens" in mesh_name.lower():
-        return 0.03
-    if mesh_name.startswith("I_"):
+def show_level_for(facts, textures, kind):
+    """Keep the lab's practicals and safety signs visible during playback."""
+    if facts.get("name") in ("Small warm inspection globe", "Warm pendant optical surface"):
         return 1.0
-    if "BaseColorTexture" in textures or facts.get("type") == "ShaderMaterial":
-        return 1.0
-    if mesh_name.startswith("S_LED_"):
-        return 1.0
+    if kind == "unlit":
+        r, g, b = facts.get("color") or (0.0, 0.0, 0.0)
+        if "BaseColorTexture" in textures or (g > 1.0 and g > max(r, b) * 3.0):
+            return 1.0
     return 0.0
 
 
@@ -115,7 +106,7 @@ def main():
                 "Opacity": f.get("opacity"),
                 "textures": {k: v.get_path_name() for k, v in textures.items()},
                 "UVOffsetScale": [round(v, 4) for v in uvos],
-                "EmissiveShowLevel": show_level_for(name, f, textures, kind),
+                "EmissiveShowLevel": show_level_for(f, textures, kind),
             }
             key = json.dumps(params, sort_keys=True)
             mi = made.get(key)

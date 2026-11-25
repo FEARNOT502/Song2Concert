@@ -244,35 +244,43 @@ def main():
         raise RuntimeError("load_level failed")
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     actors.destroy_actors([a for a in actors.get_all_level_actors() if str(a.get_folder_path()) == "Show"])
-    stats = {"light_types": {}}
+    stats = {"house_sources": {}, "house_spot_proxies": 0, "stage_lights": []}
     for i, light in enumerate(rig["lights"]):
         kind = light["type"]
-        if not light["visible"] or light["intensity"] <= 0 or light.get("role") == "house":
+        if kind == "HemisphereLight" or light.get("role") == "house":
+            # The tagged house downlights are already in assemble_map.py.
             continue
-        p = ue(*light["position"])
+        playing = light["playback"]
+        house = not playing["visible"] or playing["intensity"] < 0.001
+        settings = light if house else playing
+        if not settings["visible"] or settings["intensity"] < 0.001:
+            continue
+        p = ue(*settings["position"])
         label = light["name"] or "Theater_Light_%d" % i
+        tags = ["S2C.HouseSpot"] if house else ["S2C.StageSpot"]
         if kind == "SpotLight":
-            c = spot(p, ue(*light["target"]), light["intensity"], math.degrees(light["angle"]), label, [],
-                     radius=(light["distance"] or 30.0) * 100.0, inner=1.0 - light["penumbra"]).spot_light_component
-        elif kind == "PointLight":
-            c = spawn(unreal.PointLight, p, label=label).point_light_component
-            c.set_mobility(unreal.ComponentMobility.MOVABLE)
-            c.set_editor_property("intensity_units", unreal.LightUnits.CANDELAS)
-            c.set_editor_property("intensity", light["intensity"])
-            c.set_editor_property("attenuation_radius", (light["distance"] or 30.0) * 100.0)
-        elif kind == "RectAreaLight":
-            normal = ue(*light["normal"])
-            c = spawn(unreal.RectLight, p, unreal.MathLibrary.make_rot_from_x(normal), label).rect_light_component
-            c.set_mobility(unreal.ComponentMobility.MOVABLE)
-            c.set_editor_property("intensity_units", unreal.LightUnits.NITS)
-            c.set_editor_property("intensity", light["intensity"])
-            c.set_editor_property("source_width", light["width"] * 100.0)
-            c.set_editor_property("source_height", light["height"] * 100.0)
+            a = spot(p, ue(*settings["target"]), settings["intensity"], math.degrees(settings["angle"]), label, tags,
+                     radius=(settings["distance"] or 30.0) * 100.0, inner=1.0 - settings["penumbra"])
+            lights = [a.spot_light_component]
+        elif house and kind == "PointLight":
+            # The native house fade controls spot components. Opposing wide cones approximate the idle point source.
+            lights = [spot(p, p + unreal.Vector(0, 0, z), settings["intensity"], 89.0, "%s_%s" % (label, suffix), tags,
+                           radius=(settings["distance"] or 30.0) * 100.0, inner=0.85).spot_light_component
+                      for z, suffix in ((1, "up"), (-1, "down"))]
+        elif house and kind == "RectAreaLight":
+            candela = settings["intensity"] * settings["width"] * settings["height"]
+            source = spot(p, p + ue(*settings["normal"]), candela, 80.0, label, tags, radius=1800.0)
+            lights = [source.spot_light_component]
         else:
-            continue
-        c.set_editor_property("light_color", srgb_color(light["color"]))
-        c.set_editor_property("cast_shadows", bool(light["shadow"]))
-        stats["light_types"][kind] = stats["light_types"].get(kind, 0) + 1
+            raise RuntimeError("Unsupported musical light: %s (%s)" % (label, kind))
+        for component in lights:
+            component.set_editor_property("light_color", srgb_color(settings["color"]))
+            component.set_editor_property("cast_shadows", bool(settings["shadow"]))
+        if house:
+            stats["house_sources"][kind] = stats["house_sources"].get(kind, 0) + 1
+            stats["house_spot_proxies"] += len(lights)
+        else:
+            stats["stage_lights"].append(label)
 
     # OPEN PIT uses the musical preset. The existing dome director has no
     # musical or theater fixture roles, so keep the exported optics authored here.
@@ -282,14 +290,15 @@ def main():
     comp.set_num_custom_data_floats(6)
     comp.set_editor_property("cast_shadow", False)
     transforms = []
-    for beam in rig["beams"]:
+    stage_beams = [beam for beam in rig["beams"] if beam["intensity"] > 0.001]
+    for beam in stage_beams:
         reach = beam["length"]
         radius = 1.12 * (beam["aperture"] + reach * math.tan(beam["angle"]))
         transforms.append(unreal.Transform(location=ue(*beam["position"]),
                           rotation=unreal.MathLibrary.make_rot_from_x(ue(*beam["direction"])),
                           scale=unreal.Vector(reach, radius, radius)))
     comp.add_instances(transforms, False, True)
-    for index, beam in enumerate(rig["beams"]):
+    for index, beam in enumerate(stage_beams):
         for key, value in enumerate([*beam["color"], beam["intensity"], beam["aperture"], beam["softness"]]):
             comp.set_custom_data_value(index, key, float(value), False)
     stats["beam_instances"] = comp.get_instance_count()
