@@ -60,7 +60,9 @@ try {
     return { venues, map, dome: { blocks: cat.blocks, seats, count: n, defaultSeat: d && { block: d.block, row: d.row, num: d.num } } };
   });
   await writeFile(path.join(outDir, 'dome-block-map.json'), JSON.stringify(data.map));
-  await writeFile(path.join(outDir, 'venues.json'), JSON.stringify(data.venues, null, 1));
+  // the UE app leaves the concert hall out (the user: not ported, not in the venue picker)
+  const UE_EXCLUDED = new Set(['concerthall']);
+  await writeFile(path.join(outDir, 'venues.json'), JSON.stringify(data.venues.filter((v) => !UE_EXCLUDED.has(v.id)), null, 1));
   await writeFile(path.join(outDir, 'dome-general-seats.json'), JSON.stringify({ ...data.dome, eye: { sit: 1.2, stand: 1.6, back: 0.12 }, stageTarget: [0, 9.9132, 28] }));
   console.log('venues', data.venues.map((v) => v.id).join(','), 'dome seats', data.dome.count, 'blocks', data.dome.blocks.length);
 } finally {

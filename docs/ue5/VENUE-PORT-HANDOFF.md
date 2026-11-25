@@ -4,7 +4,7 @@
 
 ## 순서와 분담
 
-이식 순서는 **돔 360 → 스타디움 → 아레나 → KSPO → 시어터 → 클럽 → 콘서트홀**이다. 두 도구가 앞에서부터 나눠 맡는다. 한 베뉴를 끝낸 도구는 아래 표에서 아직 아무도 잡지 않은 다음 베뉴를 맡는다.
+이식 순서는 **돔 360 → 스타디움 → 아레나 → KSPO → 시어터 → 클럽**이다. 콘서트홀은 이식하지 않는다(2026-11-26 사용자 결정, UE 베뉴 선택창에서도 뺐다). 두 도구가 앞에서부터 나눠 맡는다. 한 베뉴를 끝낸 도구는 아래 표에서 아직 아무도 잡지 않은 다음 베뉴를 맡는다.
 
 | 순서 | 베뉴 | 웹 id · 모드 | 처음 맡는 도구 | 웹 원본(읽기 전용) |
 | --- | --- | --- | --- | --- |
@@ -14,7 +14,7 @@
 | 4 | KSPO DOME | `gymnastic-arena` · general(다음에 360) | 다음 | `gymnastic-*.js`, `src/three/gymnastic-arena-plan.js` |
 | 5 | 시어터 | `theater` · general(다음에 op) | 다음 | `theater-*.js`, `orchestra.js` |
 | 6 | 클럽 | `club` | 다음 | `club*.js` |
-| 7 | 콘서트홀 | `concerthall` | 다음 | `concerthall.js`, `orchestra.js` |
+| 7 | 콘서트홀 | `concerthall` | **이식 안 함** | — |
 
 진행 상황은 이 문서의 **진행 표**(맨 아래)에 각 도구가 직접 적는다. 한 줄에 베뉴, 담당, 상태, 마지막 패키지와 캡처 경로를 쓴다. 이 표가 담당이 겹치지 않게 하는 유일한 장치다.
 
@@ -124,9 +124,9 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | 베뉴 | 담당 | 상태 | 마지막 패키지 · 캡처 | Claude Code에 요청 |
 | --- | --- | --- | --- | --- |
 | 돔 360 | Codex | 완료(커밋 `749c93b`, `codex/ue5-venues`). 자동화 7/7, QHD GPU 11.71ms(에디터) / 17.06ms(패키지 시작 구간) | `20261125-205359-814-29216` · `.ue5-local/captures/dome-360/pair-foh.jpg` | 360 카탈로그·FOH, 방위별 리그 큐, 플래시 발광면, FOH 모니터 |
-| 스타디움 | Antigravity | GENERAL 완료(미커밋), 360 진행 중. 자동화 7/7, QHD GPU 13.57ms 정지 / 15.64ms 재생 | `20261125-213921-648-29572` · `.ue5-local/captures/stadium/pair-stadium-general.jpg` | `<key>.ue.json` 로드(카탈로그·fohEye·stageTarget·haze·beamGain), Stadium room/IR, 일반화된 조명·플래시 바인딩(`I_Mesh_225..228`/`I_SG2_51·53`), `house` 디밍. 공용 `M_S2C_LedStrip` SM6 컴파일 오류를 고쳤다고 함(공용 자산 수정이라 합칠 때 확인) |
+| 스타디움 | Antigravity | GENERAL·360 완료(커밋 `68e4bad`·`95140ee`, `antigravity/ue5-venues`) | general `20261125-213921-648-29572` · [pair-stadium-general.jpg](../../.ue5-local/captures/stadium/pair-stadium-general.jpg) (QHD GPU 13.57ms/15.64ms, noise 0.0004) · 360 `20261125-230303-405-34956` · [pair-stadium-360.jpg](../../.ue5-local/captures/stadium360/pair-stadium-360.jpg) (QHD GPU 14.50ms/17.31ms, noise 0.0019, 자동화 7/7) | `<key>.ue.json` 로드(카탈로그·fohEye·stageTarget·haze·beamGain·round/turn), Stadium room/IR, 일반화된 조명·플래시 바인딩(`I_Mesh_225..228`/`I_SG2_51·53`/`I_SR3_69·71`/`I_Concert_equipment_2`) 및 `house` 디밍, 공용 `M_S2C_LedStrip` SM6 컴파일 오류 수정 |
 | 아레나 | Codex | GENERAL·360 완료(커밋 `124a93a`·`e9b421f`). 자동화 각각 7/7, QHD GPU 11.83 / 12.69ms | `20261125-211401-620-31664` · `.ue5-local/captures/arena/pair-foh.jpg` / `20261125-213955-247-35116` · `.ue5-local/captures/arena-360/pair-foh.jpg` | 카탈로그·FOH, 베뉴별 리그와 플래시 발광면 |
-| KSPO DOME | Claude Code | GENERAL 패키지 완료(`claude/ue5-kspo`, 미커밋). 재생 중 천장 소등 반영. QHD·자동화·360은 아직 | `20261126-001027-833-16060` · `.ue5-local/captures/kspo/pair-foh-roofdark.jpg` | 베뉴 선택에 `kspo.ue.json`·카탈로그·FOH 데크 연결, 콘코스 안에서만 콘코스 조명 |
-| 시어터 | Codex | OPEN PIT 이식 중 | | 층별 좌석 피커, 뮤지컬·콘서트 리그 역할 |
-| 클럽 | | | | |
-| 콘서트홀 | | | | |
+| KSPO DOME | Claude Code | GENERAL·360 패키지 완료(`claude/ue5-kspo`). 자동화 7/7, QHD GPU 12.4ms(재측정 필요). 좌석 6색, 2F 라이저 틈 웹·UE 수정, 재생 중 천장 소등. 360은 코러스 때 스탠드가 과하게 밝음(다음 작업) | `20261126-014828-663-2832` · `.ue5-local/captures/kspo/pair-foh-roofdark.jpg`, `.ue5-local/captures/kspo-360/pair-foh.jpg` | 베뉴 선택에 `kspo*.ue.json`·카탈로그·FOH 데크 연결, 콘코스 안에서만 콘코스 조명 |
+| 시어터 | Codex → Claude Code(서브에이전트) | OPEN PIT·OP SEATING 패키지 완료(한 패키지에 두 맵). 자동화 7/7(에디터). QHD GPU 10.01 / 10.30ms(내부 75%). 걷기 충돌 폴백 수정, 노출 보정(PPV bias −2.0)으로 빔·장면 밝기를 웹에 맞춤, OP 콘서트 무대의 비계 타워·계단 제거(웹·UE) | `20261126-014846-791-35356` · `.ue5-local/captures/theater/pair-final.jpg` / `.ue5-local/captures/theater-op/pair-final.jpg` | 시어터 피커 지도·행 이름(`OP 1` 등)과 `theater*.ue.json`을 베뉴 선택에 연결, 시어터 리그(뮤지컬 추적등·콘서트 백라이트·붐·FOH)를 곡 시점으로 구동(지금은 재생 한 순간 고정), 관객 림·워시, 선반·무대 세트 구간별 색 |
+| 클럽 | Antigravity | 완료(커밋 `613f446`) | `20261126-003029-334-30468` · [pair-club.jpg](../../.ue5-local/captures/club/pair-club.jpg) (QHD GPU 9.97ms/10.29ms, noise 0.0005, 자동화 7/7) · [REPORT](venues/club/REPORT.md) | `S2CShowFixtures.cpp:61` `Z<450` `bFloor` 판정 개선(클럽 천장 조명 오판 해소), `blinders` face(`I_DG1_47`)·헤드 하드코딩 제거 및 플레어 지원, `club.ue.json` 로드·Club IR |
+| 콘서트홀 | — | 이식 안 함(사용자 결정). UE 베뉴 선택창에서 제외(`venues.json`, `export-venue-ui-data.mjs`) | | |

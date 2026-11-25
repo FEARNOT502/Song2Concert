@@ -50,31 +50,6 @@
   }
  },
  {
-  "id": "concerthall",
-  "name": "Concert Hall",
-  "type": "CONCERT HALL · VINEYARD",
-  "capacity": "2,036 seats",
-  "descKo": "빈야드 테라스 · 반사판 · 완전 자연 음향",
-  "position": {
-   "label": "Terrace block",
-   "wet": 52,
-   "distance": "13 m",
-   "firstReflection": "+12 ms"
-  },
-  "acoustics": {
-   "rt60": "2.02 s",
-   "rt60 @125Hz": "2.59 s",
-   "bass ratio": "1.20",
-   "spaciousness": "0.31",
-   "warmth": "warm",
-   "level": "86 dB SPL"
-  },
-  "pa": {
-   "glue": 0,
-   "drive": 0
-  }
- },
- {
   "id": "gymnastic-arena",
   "name": "KSPO DOME",
   "type": "INDOOR ARENA",
