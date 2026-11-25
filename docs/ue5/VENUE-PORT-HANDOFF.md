@@ -122,8 +122,8 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | --- | --- | --- | --- | --- |
 | 돔 360 | Codex | 패키지 완료, 자동화 7/7, QHD GPU 11.71ms(에디터) / 17.06ms(패키지 시작 구간) | `20261125-205359-814-29216` · `.ue5-local/captures/dome-360/pair-foh.jpg` | 360 카탈로그·FOH, 방위별 리그 큐, 플래시 발광면, FOH 모니터 |
 | 스타디움 | Antigravity | 시작 전 | | |
-| 아레나 | Codex | GENERAL·360 패키지 완료, 자동화 각각 7/7, QHD GPU 11.83 / 12.69ms | `20261125-211401-620-31664` · `.ue5-local/captures/arena/pair-foh.jpg`; `20261125-213955-247-35116` · `.ue5-local/captures/arena-360/pair-foh.jpg` | 카탈로그·FOH, 베뉴별 리그와 플래시 발광면 |
-| KSPO DOME | | | | |
-| 시어터 | | | | |
+| 아레나 | Codex | GENERAL·360 패키지 완료, 자동화 각각 7/7, QHD GPU 11.83 / 12.69ms | `20261125-211401-620-31664` · `.ue5-local/captures/arena/pair-foh.jpg` / `20261125-213955-247-35116` · `.ue5-local/captures/arena-360/pair-foh.jpg` | 카탈로그·FOH, 베뉴별 리그와 플래시 발광면 |
+| KSPO DOME | Claude Code | GENERAL 이식 중(`claude/ue5-kspo`, `.worktrees/ue5-kspo`). 웹은 미병합 수정 `codex/kspo-concourse-connection`(`01a10b9`, 층간 통로·360 FOH 단)을 포함해 내보낸다 | | |
+| 시어터 | Codex | OPEN PIT 패키지·플라스크 검증, 자동화 7/7, QHD GPU 17.09ms | `20261125-231356-847-34028` · `.ue5-local/captures/theater/pair-before-house-blackout.jpg` | 층별 좌석 피커, 뮤지컬·콘서트 리그 역할 |
 | 클럽 | | | | |
 | 콘서트홀 | | | | |
