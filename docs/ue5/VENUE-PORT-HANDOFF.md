@@ -123,7 +123,7 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | 돔 360 | Codex | 시작 전 | | |
 | 스타디움 | Antigravity | 시작 전 | | |
 | 아레나 | | | | |
-| KSPO DOME | | | | |
+| KSPO DOME | Claude Code | GENERAL 패키지 완료(`claude/ue5-kspo`, 미커밋). 재생 중 천장 소등 반영. QHD·자동화·360은 아직 | `20261126-001027-833-16060` · `.ue5-local/captures/kspo/pair-foh-roofdark.jpg` | 베뉴 선택에 `kspo.ue.json`·카탈로그·FOH 데크 연결, 콘코스 안에서만 콘코스 조명 |
 | 시어터 | | | | |
 | 클럽 | | | | |
 | 콘서트홀 | | | | |
