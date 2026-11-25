@@ -121,7 +121,7 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | 베뉴 | 담당 | 상태 | 마지막 패키지 · 캡처 | Claude Code에 요청 |
 | --- | --- | --- | --- | --- |
 | 돔 360 | Codex | 시작 전 | | |
-| 스타디움 | Antigravity | 시작 전 | | |
+| 스타디움 | Antigravity | general 완료 (360 진행 중) | `20261125-213921-648-29572` · `.ue5-local/captures/stadium/pair-stadium-general.jpg` (QHD GPU 13.57ms frozen / 15.64ms live, noise 0.0004, 자동화 7/7) | `<key>.ue.json` 로드(카탈로그·fohEye·stageTarget·haze·beamGain), Stadium room/IR, 일반화된 조명·플래시 바인딩(`I_Mesh_225..228`/`I_SG2_51·53`) 및 `house` 디밍, 공용 `M_S2C_LedStrip` SM6 컴파일 오류 수정 |
 | 아레나 | | | | |
 | KSPO DOME | | | | |
 | 시어터 | | | | |
