@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
@@ -48,10 +48,21 @@ Invoke-Uat -Arguments @('Turnkey', '-command=VerifySdk', '-platform=Win64', '-un
 if ($VerifySdkOnly) { return }
 
 $archive = Join-Path $workspace ".ue5-local\packages\$runId"
-Invoke-Uat -Arguments @(
+$cookArgs = @(
     'BuildCookRun', "-project=$project", '-platform=Win64', '-clientconfig=Development',
     '-build', '-cook', '-stage', '-pak', '-package', '-archive', "-archivedirectory=$archive", '-unattended'
-) -LogName 'build-cook-run.log'
+)
+# Another worktree's UnrealBuildTool holds the machine's build mutex now and then (UAT's own build step does not
+# wait for it): try again until it lets go.
+for ($try = 1; ; $try++) {
+    try { Invoke-Uat -Arguments $cookArgs -LogName 'build-cook-run.log'; break }
+    catch {
+        $busy = Select-String -LiteralPath (Join-Path $logDir 'build-cook-run.log') -Pattern 'ConflictingInstance|Live Coding is active' -Quiet
+        if (-not $busy -or $try -ge 40) { throw }
+        Write-Host "Another worktree is building or running the editor; retrying in 30 s (try $try)"
+        Start-Sleep -Seconds 30
+    }
+}
 
 $executable = Get-ChildItem -LiteralPath $archive -File -Filter 'Song2Concert.exe' -Recurse |
     Sort-Object { $_.FullName.Length } | Select-Object -First 1

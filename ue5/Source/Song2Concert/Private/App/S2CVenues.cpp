@@ -107,6 +107,7 @@ void S2C::FVenueCatalog::Load()
 		{
 			(*E)->TryGetNumberField(TEXT("sit"), Sit);
 			(*E)->TryGetNumberField(TEXT("stand"), Stand);
+			Stand = 1.71;   // the user's standing eye (the web's 1.6), as the walk's
 			(*E)->TryGetNumberField(TEXT("back"), Back);
 		}
 	}

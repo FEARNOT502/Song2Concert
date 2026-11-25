@@ -35,6 +35,7 @@
 | 스크린 | `export-screen-art.mjs` → `create_dome_screens.py` | LED 재질과 태그 `S2C.Screen`, `aspect=<w/h>` |
 | 지붕 등 특수 재질 | `create_dome_roof.py` | 웹 셰이더를 UE 재질로 옮겼다 |
 | 시각 보정 | `fix_dome_visuals.py` | 무대 막, LED 바, 장비 재질의 지직거림 처방 |
+| 걷기용 충돌 | `fix_dome_collision.py`(임포트 직후) | Nanite 메시의 충돌은 대체(fallback) 메시로 만들어지는데, 임포트 기본값(대체 목표 `Auto`)은 이를 크게 단순화해(돔 24 m 콘코스 바닥 22372 → 1217 삼각형) 바닥에 구멍과 요철이 생긴다(돔 4층 보미토리 뒤 콘코스). `fallback_target`을 `PERCENT_TRIANGLES`, 비율 1.0으로 둔다. `Auto`인 채로 비율·오차만 바꾸면 무시된다. 구조물만(걷기는 인스턴스 메시를 무시) |
 
 변환 규칙은 다음과 같다. 위치는 웹 `(x, y, z)` m → UE `(x, z, y)`×100 cm다. 쿼터니언은 `(x, y, z, w)` → `(−x, −z, −y, w)`, 스케일은 `(sx, sy, sz)` → `(sx, sz, sy)`다. 스포트라이트는 칸델라를 그대로 쓴다. 색은 선형값에서 sRGB로 바꾼다.
 
@@ -44,7 +45,8 @@
 2. 웹 기준 좌석의 카메라(웹 피커 기본 좌석. 좌석이 없는 클럽·콘서트홀은 웹 베뉴의 `camera.pos/target`)와 같은 화각에서 구조물, 좌석, 관객, 무대, 스크린, 공연 리그, 응원봉이 웹과 나란히 맞는다.
 3. 태그는 돔과 같은 계약을 따른다: `S2C.Screen`(+`aspect=`), `S2C.Sticks`, `S2C.Flash`(ISM 태그 `blinder`/`strobe`/`flare`), `S2C.Fog`, `S2C.LocalHaze`, `S2C.PPV`, `S2C.KeyLight`, `S2C.MoverLight`, `S2C.ScreenLight`, `S2C.Director`. 같은 이름이면 디렉터가 그대로 구동한다.
 4. **데이터**(`ue5/Content/NonAssets/Venues/`): `<key>-seats.json`(돔 `dome-general-seats.json`과 같은 형식: blocks, seats{block:{row:[[num,x,y,z,yaw,standing]]}}, defaultSeat, eye, stageTarget)와 `<key>-block-map.json`(돔 `dome-block-map.json`과 같은 형식, 피커 지도가 있는 베뉴만)이다. `<key>.ue.json`에는 `{ "map": "/Game/Maps/<Map>", "fohEye": [x,y,z], "stageTarget": [x,y,z], "defaultSeat": {...} | null, "camera": {...} }`를 웹 미터로 쓴다. `<key>`는 `stadium`, `stadium-360`처럼 쓴다. 이 데이터는 웹 원본에서 내보내는 스크립트로 만들고 손으로 쓰지 않는다.
-5. **검증**: 에디터 `-game` 또는 패키지 캡처를 웹 같은 좌석·같은 곡 시점과 나란히 비교한다(`pair_sheet.py`). 기준 좌석 QHD GPU 프레임타임과 자동화 7/7 결과를 진행 표와 보고에 남긴다.
+5. **걷기 충돌**: 임포트한 구조물 메시의 Nanite 대체 메시를 원본으로 둔다(`fix_dome_collision.py` 방식). 기준 좌석에서 WASD로 주요 동선(보미토리 → 콘코스, 플로어, 무대 앞)을 걸어 막히거나 튀는 곳이 없는지 본다.
+6. **검증**: 에디터 `-game` 또는 패키지 캡처를 웹 같은 좌석·같은 곡 시점과 나란히 비교한다(`pair_sheet.py`). 기준 좌석 QHD GPU 프레임타임과 자동화 7/7 결과를 진행 표와 보고에 남긴다.
 
 ## 공통 규칙
 
@@ -53,6 +55,7 @@
 - **스크립트는 베뉴별로 새로 만든다.** 위치는 `ue5/scripts/venues/<map>/*.py`, `docs/ue5/venues/<map>/*.mjs`다. 돔 스크립트는 복사해서 고치되 원본은 고치지 않는다. 웹 진입 공통 모듈이 필요하면 `docs/ue5/venues/web-venue-session.mjs`를 새로 만든다. 먼저 만든 도구가 만들고, 다른 도구는 그것을 쓰기만 한다(고칠 일이 생기면 진행 표에 적는다).
 - **수정 금지**: `src/`, `public/`(웹), `ue5/Source/**` 전체(C++: 디렉터, HUD, 베뉴, 오디오, 걷기는 Claude Code가 고친다), `.uproject`, `Song2Concert.Build.cs`, `/Game/Porting/TokyoDome/**`와 `/Game/Maps/TokyoDomeGeneral`, `/Game/Porting/Materials/M_S2C_*`(공용 마스터·쇼 재질은 읽기만 하고, 베뉴 전용 변형은 `/Game/Porting/<Map>/Materials/`에 만든다), `DefaultEngine.ini`의 `GameDefaultMap`.
 - **허용되는 설정 변경**: `ue5/Config/DefaultGame.ini`에 `+MapsToCook=(FilePath="/Game/Maps/<Map>")` 한 줄만 더할 수 있다. 패키지에서 `Song2Concert.exe /Game/Maps/<Map> -windowed ...`로 그 맵을 연다.
+- **Live Coding은 끈다.** 에디터(`-game` 포함)에서 Live Coding이 켜져 있으면 같은 프로젝트의 다른 작업 폴더가 모두 빌드하지 못한다("Unable to build while Live Coding is active"). 자기 작업 폴더에 `ue5/Config/DefaultEditorPerProjectUserSettings.ini`를 만들고 `[/Script/LiveCoding.LiveCodingSettings]`, `bEnabled=False` 두 줄을 넣는다. 확인이 끝난 에디터 `-game` 창은 바로 닫는다.
 - **패키징은 머신당 하나다**(UAT 뮤텍스). `ue5/scripts/Package-Win64.ps1`은 `-WaitForUATMutex`로 기다린다. 에디터 GUI는 띄우지 않는다(커맨드렛, `-game`, 패키지만).
 - C++ 동작이 더 필요하면(예: 베뉴마다 다른 FOH 위치, 다른 태그) 직접 고치지 말고 진행 표와 보고의 "Claude Code에 요청" 칸에 적는다. Claude Code가 베뉴 프레임워크(베뉴 선택 시 맵 로드, `<key>.ue.json`/좌석·지도 데이터 읽기, 베뉴별 FOH·팬라이트 맵·모니터)를 맡아 두 브랜치를 합친다.
 - git commit은 자기 브랜치에만 한다. push와 main 병합은 하지 않는다. 개인 음원은 쓰지 않는다.
@@ -120,10 +123,10 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 
 | 베뉴 | 담당 | 상태 | 마지막 패키지 · 캡처 | Claude Code에 요청 |
 | --- | --- | --- | --- | --- |
-| 돔 360 | Codex | 시작 전 | | |
-| 스타디움 | Antigravity | 시작 전 | | |
-| 아레나 | | | | |
-| KSPO DOME | | | | |
-| 시어터 | | | | |
+| 돔 360 | Codex | 완료(커밋 `749c93b`, `codex/ue5-venues`). 자동화 7/7, QHD GPU 11.71ms(에디터) / 17.06ms(패키지 시작 구간) | `20261125-205359-814-29216` · `.ue5-local/captures/dome-360/pair-foh.jpg` | 360 카탈로그·FOH, 방위별 리그 큐, 플래시 발광면, FOH 모니터 |
+| 스타디움 | Antigravity | GENERAL 완료(미커밋), 360 진행 중. 자동화 7/7, QHD GPU 13.57ms 정지 / 15.64ms 재생 | `20261125-213921-648-29572` · `.ue5-local/captures/stadium/pair-stadium-general.jpg` | `<key>.ue.json` 로드(카탈로그·fohEye·stageTarget·haze·beamGain), Stadium room/IR, 일반화된 조명·플래시 바인딩(`I_Mesh_225..228`/`I_SG2_51·53`), `house` 디밍. 공용 `M_S2C_LedStrip` SM6 컴파일 오류를 고쳤다고 함(공용 자산 수정이라 합칠 때 확인) |
+| 아레나 | Codex | GENERAL·360 완료(커밋 `124a93a`·`e9b421f`). 자동화 각각 7/7, QHD GPU 11.83 / 12.69ms | `20261125-211401-620-31664` · `.ue5-local/captures/arena/pair-foh.jpg` / `20261125-213955-247-35116` · `.ue5-local/captures/arena-360/pair-foh.jpg` | 카탈로그·FOH, 베뉴별 리그와 플래시 발광면 |
+| KSPO DOME | Claude Code | GENERAL 패키지 완료(`claude/ue5-kspo`, 미커밋). 재생 중 천장 소등 반영. QHD·자동화·360은 아직 | `20261126-001027-833-16060` · `.ue5-local/captures/kspo/pair-foh-roofdark.jpg` | 베뉴 선택에 `kspo.ue.json`·카탈로그·FOH 데크 연결, 콘코스 안에서만 콘코스 조명 |
+| 시어터 | Codex | OPEN PIT 이식 중 | | 층별 좌석 피커, 뮤지컬·콘서트 리그 역할 |
 | 클럽 | | | | |
 | 콘서트홀 | | | | |

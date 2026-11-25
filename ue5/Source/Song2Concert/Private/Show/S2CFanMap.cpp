@@ -1,6 +1,8 @@
 #include "Show/S2CFanMap.h"
 
+#include "CanvasItem.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "TextureResource.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Canvas.h"
@@ -80,6 +82,7 @@ bool S2C::FFanMap::Init(AActor* Owner)
 	Up = FRotationMatrix(Rot).GetScaledAxis(EAxis::Z);
 
 	UTextureRenderTarget2D* RT = S2C::MakeScreenTarget(Owner, Aspect, Width);
+	UTextureRenderTarget2D* ShotRT = S2C::MakeScreenTarget(Owner, Aspect, Width);
 	RT->ClearColor = FLinearColor::FromSRGBColor(FColor(0x05, 0x07, 0x0b));
 	USceneCaptureComponent2D* Cap = NewObject<USceneCaptureComponent2D>(Owner, TEXT("S2CFanMapCapture"));
 	Cap->bCaptureEveryFrame = false;
@@ -90,7 +93,7 @@ bool S2C::FFanMap::Init(AActor* Owner)
 	Cap->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
 	Cap->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
 	Cap->ShowOnlyActors.Add(Sticks);
-	Cap->TextureTarget = RT;
+	Cap->TextureTarget = ShotRT;
 	Cap->ShowFlags.SetFog(false);
 	Cap->ShowFlags.SetVolumetricFog(false);
 	Cap->ShowFlags.SetAtmosphere(false);
@@ -111,6 +114,7 @@ bool S2C::FFanMap::Init(AActor* Owner)
 	Cap->RegisterComponentWithWorld(World);
 	Capture = Cap;
 	Target = RT;
+	Shot = ShotRT;
 
 	// the monitor face: the LED material with a pitch far finer than the screen's pixels (an LCD, not a wall)
 	FBox ScreenBox(ForceInit);
@@ -130,23 +134,29 @@ bool S2C::FFanMap::Init(AActor* Owner)
 	return true;
 }
 
-void S2C::FFanMap::DrawOutline()
+// The capture, turned upside down onto the monitor's picture (the GLB face's v runs the other way in UE), and
+// the stage's outline over it
+void S2C::FFanMap::Present()
 {
 	UTextureRenderTarget2D* RT = Target.Get();
+	UTextureRenderTarget2D* ShotRT = Shot.Get();
 	UWorld* World = Capture.IsValid() ? Capture->GetWorld() : nullptr;
-	if (!RT || !World || Decks.IsEmpty()) return;
+	if (!RT || !ShotRT || !World) return;
 	UCanvas* Canvas = nullptr;
 	FVector2D Size;
 	FDrawToRenderTargetContext Ctx;
 	UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(World, RT, Canvas, Size, Ctx);
 	if (Canvas)
 	{
+		FCanvasTileItem Copy(FVector2D::ZeroVector, ShotRT->GetResource(), Size, FVector2D(0, 1), FVector2D(1, 0), FLinearColor::White);
+		Copy.BlendMode = SE_BLEND_Opaque;
+		Canvas->DrawItem(Copy);
 		auto ToPixel = [&](const FVector& P)
 		{
 			const FVector D = P - Eye;
 			const double Depth = -D.Z;
 			const double X = FVector::DotProduct(D, Right) / (Depth * TanHalf), Y = FVector::DotProduct(D, Up) / (Depth * TanHalf / Aspect);
-			return FVector2D((X + 1) * .5 * Size.X, (1 - Y) * .5 * Size.Y);
+			return FVector2D((X + 1) * .5 * Size.X, (1 + Y) * .5 * Size.Y);   // (upside down, as the copy)
 		};
 		for (const TArray<FVector>& Ring : Decks)
 			for (int32 I = 0; I < Ring.Num(); ++I)
@@ -161,7 +171,7 @@ void S2C::FFanMap::Update(double Time, const FVector& Camera)
 	if (!Cap || FVector::Dist(Camera, Screen) > Near || Time - Last < 1.0 / Hz) return;
 	Last = Time;
 	Cap->CaptureScene();
-	DrawOutline();
+	Present();
 	// -S2CScreenDump=<dir>: the map as the monitor shows it, once it has settled (with the LED walls' dumps)
 	static FString Dump = [] { FString D; FParse::Value(FCommandLine::Get(), TEXT("S2CScreenDump="), D); return D; }();
 	if (!Dump.IsEmpty() && ++Captures == 20 && Target.IsValid())

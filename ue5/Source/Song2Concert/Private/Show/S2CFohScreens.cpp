@@ -29,6 +29,9 @@ DEFINE_LOG_CATEGORY_STATIC(LogS2CFoh, Log, All);
 namespace
 {
 	constexpr float Near = 2800.f;   // foh-screens.js NEAR: 28 m
+	// The canvases are drawn at twice the web's size (a monitor seen from the desk chair shows its texels at 1x),
+	// in the web's coordinates, and upside down: the GLB monitor faces' v runs the other way in UE.
+	constexpr float CanvasScale = 2.f;
 
 	// foh-screens.js C, as sRGB values (the canvas is composed in sRGB; the LED material decodes it)
 	FLinearColor Hex(uint32 Rgb) { return FColor((Rgb >> 16) & 255, (Rgb >> 8) & 255, Rgb & 255).ReinterpretAsLinear(); }
@@ -171,10 +174,12 @@ namespace
 		FVector2D Size;
 		FDrawToRenderTargetContext Ctx;
 		UKismetRenderingLibrary::BeginDrawCanvasToRenderTarget(Owner, RT, Canvas, Size, Ctx);
-		if (Canvas)
+		if (Canvas && Canvas->Canvas)
 		{
 			FPaint P{ Canvas, FSlateApplication::Get().GetRenderer()->GetFontMeasureService() };
-			Body(P, float(Size.X), float(Size.Y));
+			Canvas->Canvas->PushAbsoluteTransform(FScaleMatrix(FVector(CanvasScale, -CanvasScale, 1.0)) * FTranslationMatrix(FVector(0.0, Size.Y, 0.0)));
+			Body(P, float(Size.X) / CanvasScale, float(Size.Y) / CanvasScale);
+			Canvas->Canvas->PopTransform();
 		}
 		UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(Owner, Ctx);
 	}
@@ -226,10 +231,10 @@ bool S2C::FFohScreens::Init(AActor* InOwner)
 				for (const FWant& W : Wants)
 				{
 					if (W.Screen->IsValid() || !Slots[I].ToString().Contains(W.SlotName)) continue;
-					UTextureRenderTarget2D* RT = S2C::MakeScreenTarget(InOwner, float(W.W) / W.H, W.W);
+					UTextureRenderTarget2D* RT = S2C::MakeScreenTarget(InOwner, float(W.W) / W.H, int32(W.W * CanvasScale));
 					UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Led, M);
 					Mid->SetTextureParameterValue(TEXT("Art"), RT);
-					Mid->SetVectorParameterValue(TEXT("Pix"), FLinearColor(W.W * 4.f, W.H * 4.f, 0, 0));   // an LCD: no diode grid
+					Mid->SetVectorParameterValue(TEXT("Pix"), FLinearColor(W.W * CanvasScale * 4.f, W.H * CanvasScale * 4.f, 0, 0));   // an LCD: no diode grid
 					Mid->SetScalarParameterValue(TEXT("Bright"), .82f);   // MeshBasicMaterial colour 0.82
 					M->SetMaterial(I, Mid);
 					W.Screen->Target = RT;

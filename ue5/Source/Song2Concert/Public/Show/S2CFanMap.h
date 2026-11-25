@@ -28,10 +28,10 @@ namespace S2C
 		bool IsReady() const { return Capture.IsValid(); }
 
 	private:
-		void DrawOutline();
+		void Present();
 
 		TWeakObjectPtr<USceneCaptureComponent2D> Capture;
-		TWeakObjectPtr<UTextureRenderTarget2D> Target;
+		TWeakObjectPtr<UTextureRenderTarget2D> Target, Shot;   // the monitor's picture, the capture it is made from
 		TArray<TWeakObjectPtr<UMaterialInstanceDynamic>> Faces;
 		TArray<TArray<FVector>> Decks;   // the stage's outline, UE centimetres
 		FVector Screen = FVector::ZeroVector;
