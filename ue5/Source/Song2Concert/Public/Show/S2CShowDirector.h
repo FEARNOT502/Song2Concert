@@ -207,6 +207,9 @@ private:
 	TMap<FIntPoint, TArray<int32>> SeatCells;
 	int32 FindSeatNear(const FVector& Feet);
 	void HandleWalkSeat(int32 Seat, bool bSitting);
+	/** -S2CGroundProbe=<json>: the ground the walk would find under each listed point (x, y, top in UE cm), logged once. */
+	void ProbeGround();
+	bool bProbed = false;
 	FString HomeBlock = TEXT("A25");
 	int32 HomeRow = 6, HomeNum = 4;
 	S2C::FWalk Walk;

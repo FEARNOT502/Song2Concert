@@ -13,7 +13,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogS2CWalk, Log, All);
 namespace
 {
 	// walk.js WALK, in centimetres
-	constexpr float Eye = 160.f;       // standing eye height above the floor
+	constexpr float Eye = 171.f;       // standing eye height above the floor (the user's 1.71 m; the web 1.6)
 	constexpr float Sit = 120.f;       // seated, above the tread the seat stands on
 	constexpr float SitAfter = 3.f;    // seconds stood still in the stands before sitting down
 	constexpr float Step = 85.f;       // a step: a stand's row, a stair, a kerb
@@ -22,9 +22,7 @@ namespace
 	constexpr float Radius = 30.f;     // how close to a wall the eye may come
 	constexpr float Speed = 320.f;     // walking; Shift runs
 	constexpr float Run = 3.f;
-	constexpr float Gravity = 1800.f;
 	constexpr float LookRate = .0042f; // radians per pixel of drag at a 60 degree (vertical) field of view
-	constexpr int32 CrowdInstances = 64;   // an instanced component with more than this many is a crowd or a seat field
 }
 
 void S2C::FWalk::Home(const FVector& EyePos, const FVector& Target, float EyeHeight)
@@ -51,8 +49,9 @@ void S2C::FWalk::BuildIgnores(UWorld* World)
 	{
 		TArray<UInstancedStaticMeshComponent*> Isms;
 		It->GetComponents(Isms);
-		for (UInstancedStaticMeshComponent* Ism : Isms)
-			if (Ism->GetInstanceCount() > CrowdInstances) Ignored.Add(Ism);
+		// walk.js collisionGeometry leaves out every InstancedMesh (seats, the crowd, rails and gates, small repeats);
+		// the export made each of them one of these, so all of them are left out here
+		for (UInstancedStaticMeshComponent* Ism : Isms) Ignored.Add(Ism);
 	}
 }
 
@@ -68,12 +67,13 @@ bool S2C::FWalk::Ground(UWorld* World, float X, float Y, float Top, float& OutZ)
 
 // Can the listener stand a (Dx, Dy) step away? Not over nothing, not up a tall thing unless it is broad enough to
 // stand on, and not anywhere without headroom.
-bool S2C::FWalk::CanStand(UWorld* World, float Dx, float Dy) const
+bool S2C::FWalk::CanStand(UWorld* World, float Dx, float Dy)
 {
 	if (!Dx && !Dy) return true;
 	const float X = Feet.X + Dx, Y = Feet.Y + Dy;
 	float G = 0.f;
-	if (!Ground(World, X, Y, GroundZ + Climb, G) || G < GroundZ - Drop) return false;
+	if (!Ground(World, X, Y, GroundZ + Climb, G)) { Blocked = TEXT("no ground ahead"); return false; }
+	if (G < GroundZ - Drop) { Blocked = FString::Printf(TEXT("a drop of %.0f cm"), GroundZ - G); return false; }
 	const float Rise = G - GroundZ;
 	if (Rise > Step)
 	{
@@ -86,14 +86,18 @@ bool S2C::FWalk::CanStand(UWorld* World, float Dx, float Dy) const
 			float H = 0.f;
 			if (Ground(World, Cx + FMath::Cos(A) * 60.f, Cy + FMath::Sin(A) * 60.f, G + 50.f, H) && H >= G - 15.f) ++On;
 		}
-		if (On < 5) return false;
+		if (On < 5) { Blocked = FString::Printf(TEXT("a %.0f cm rise too narrow to stand on (%d/8)"), Rise, On); return false; }
 	}
 	if (Rise > 2.f)
 	{
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(S2CWalk), true);
 		for (const auto& C : Ignored) if (C.IsValid()) Params.AddIgnoredComponent(C.Get());
 		FHitResult Hit;
-		if (World->LineTraceSingleByChannel(Hit, FVector(X, Y, G + 5.f), FVector(X, Y, G + 5.f + Eye + 10.f), ECC_Visibility, Params)) return false;
+		if (World->LineTraceSingleByChannel(Hit, FVector(X, Y, G + 5.f), FVector(X, Y, G + 5.f + Eye + 10.f), ECC_Visibility, Params))
+		{
+			Blocked = FString::Printf(TEXT("no headroom (%.0f cm, %s)"), Hit.Distance, Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("?"));
+			return false;
+		}
 	}
 	return true;
 }
@@ -141,12 +145,23 @@ void S2C::FWalk::Update(float Dt, UWorld* World, APlayerController* PC, AActor* 
 	bool bLooked = false;
 
 	// a drag that starts on the scene (a click on the HUD never reaches the player controller)
-	const bool bButton = PC->IsInputKeyDown(EKeys::LeftMouseButton) || PC->IsInputKeyDown(EKeys::RightMouseButton);
+	const bool bButton = PC->IsInputKeyDown(EKeys::LeftMouseButton);
 	float MX = 0, MY = 0;
 	const bool bMouse = PC->GetMousePosition(MX, MY);
 	if (!bInput || !bButton) bDrag = false;
-	else if (bMouse && (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton) || PC->WasInputKeyJustPressed(EKeys::RightMouseButton)))
+	else if (bMouse && PC->WasInputKeyJustPressed(EKeys::LeftMouseButton))
 	{
+		const double Now = FPlatformTime::Seconds();
+		// two presses on the scene within 0.35 s and a few pixels: walk.js dblclick
+		if (ClickTime > 0 && Now - ClickTime < .35 && FVector2D::Distance(ClickAt, FVector2D(MX, MY)) < 8.f && OnHome)
+		{
+			ClickTime = -1.0;
+			bDrag = false;
+			OnHome();
+			return;
+		}
+		ClickTime = Now;
+		ClickAt = FVector2D(MX, MY);
 		bDrag = true;
 		DragFrom = FVector2D(MX, MY);
 	}
@@ -200,7 +215,16 @@ void S2C::FWalk::Update(float Dt, UWorld* World, APlayerController* PC, AActor* 
 			{
 				if (CanStand(World, Move.X, 0)) Move.Y = 0;
 				else if (CanStand(World, 0, Move.Y)) Move.X = 0;
-				else Move = FVector::ZeroVector;
+				else
+				{
+					Move = FVector::ZeroVector;
+					const double Now = FPlatformTime::Seconds();
+					if (Now - LastBlockLog > 1.0)
+					{
+						LastBlockLog = Now;
+						UE_LOG(LogS2CWalk, Log, TEXT("S2CWalk: blocked at %s (ground %.0f): %s"), *Feet.ToCompactString(), GroundZ, *Blocked);
+					}
+				}
 			}
 		}
 		Feet.X += Move.X;
@@ -216,18 +240,9 @@ void S2C::FWalk::Update(float Dt, UWorld* World, APlayerController* PC, AActor* 
 		if (Ground(World, Feet.X, Feet.Y, GroundZ + Climb, G))
 		{
 			GroundZ = G;
-			if (G >= Feet.Z - 2.f)
-			{
-				// up a step: quick, but not a teleport
-				Feet.Z += (G - Feet.Z) * FMath::Min(1.f, Dt * (G - Feet.Z > 50.f ? 7.f : 16.f));
-				Vz = 0;
-			}
-			else
-			{
-				Vz -= Gravity * Dt;
-				Feet.Z = FMath::Max(G, Feet.Z + Vz * Dt);
-				if (Feet.Z <= G + .1f) Vz = 0;
-			}
+			// up or down a step: eased, never a fall or a hop (the user: no jumping at all)
+			Feet.Z += (G - Feet.Z) * FMath::Min(1.f, Dt * 12.f);
+			Vz = 0;
 		}
 	}
 	// Stood still among the seats of a stand for a few seconds, sit down; on the next step stand up again.

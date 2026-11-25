@@ -28,6 +28,10 @@
 #include "App/S2CLibrary.h"
 #include "App/S2CVenues.h"
 #include "Misc/App.h"
+#include "Dom/JsonObject.h"
+#include "Misc/FileHelper.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Components/RectLightComponent.h"
 #include "TextureResource.h"
 #include "Show/S2CTrackMeta.h"
@@ -233,11 +237,11 @@ bool AS2CShowDirector::MoveToFoh()
 	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	AActor* Camera = PC ? PC->GetViewTarget() : nullptr;
 	if (!Camera) return false;
-	// dome.js buildDome: eye = (0, 1.6 + 1.0, 122) web metres, looking at the stage target
-	const FVector Eye(0.0, 12200.0, 260.0);
+	// dome.js buildDome: eye = (0, 1.6 + 1.0, 122) web metres (the standing eye here the user's 1.71 m), looking at the stage
+	const FVector Eye(0.0, 12200.0, 271.0);
 	const FVector Target = S2C::FVenueCatalog::Get().StageTargetUE();
 	Camera->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
-	Walk.Home(Eye, Target, 160.f);
+	Walk.Home(Eye, Target, 171.f);
 	bWalkHome = true;
 	RestoreSeatCrowd();
 	SeatBlock = HomeBlock = TEXT("FOH");
@@ -258,7 +262,7 @@ bool AS2CShowDirector::MoveToSeat(const FString& Block, int32 Row, int32 Num)
 	if (!Seat || !Camera) return false;
 	const FVector Eye = Venues.EyeUE(*Seat);
 	Camera->SetActorLocationAndRotation(Eye, (Venues.StageTargetUE() - Eye).Rotation());
-	Walk.Home(Eye, Venues.StageTargetUE(), Seat->bStanding ? 160.f : 120.f);
+	Walk.Home(Eye, Venues.StageTargetUE(), Seat->bStanding ? 171.f : 120.f);
 	bWalkHome = true;
 
 	RestoreSeatCrowd();
@@ -325,6 +329,84 @@ int32 AS2CShowDirector::FindSeatNear(const FVector& Feet)
 					if (D < Bd) { Bd = D; Best = Id; }
 				}
 	return Best;
+}
+
+void AS2CShowDirector::ProbeGround()
+{
+	FString File, Text;
+	TArray<TSharedPtr<FJsonValue>> Points;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("S2CGroundProbe="), File) || !FFileHelper::LoadFileToString(Text, *File)) return;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Points)) return;
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(S2CProbe), true);
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		It->GetComponents(Isms);
+		for (UInstancedStaticMeshComponent* Ism : Isms) Params.AddIgnoredComponent(Ism);
+	}
+	auto Down = [&](double X, double Y, double From, double& Z) -> bool
+	{
+		FHitResult H;
+		if (!GetWorld()->LineTraceSingleByChannel(H, FVector(X, Y, From), FVector(X, Y, -40000.0), ECC_Visibility, Params)) return false;
+		Z = H.ImpactPoint.Z;
+		return true;
+	};
+	for (const TSharedPtr<FJsonValue>& V : Points)
+	{
+		const TSharedPtr<FJsonObject> O = V->AsObject();
+		if (O->HasField(TEXT("ux")))
+		{
+			// the walk's own rules (S2CWalk CanStand / Slide) along a line, 25 cm a step
+			const FVector2D Dir(O->GetNumberField(TEXT("ux")), O->GetNumberField(TEXT("uy")));
+			FVector2D At(O->GetNumberField(TEXT("x")), O->GetNumberField(TEXT("y")));
+			double Gz = 0.0;
+			if (!Down(At.X, At.Y, O->GetNumberField(TEXT("floor")) + 150.0, Gz)) { UE_LOG(LogSong2Concert, Log, TEXT("S2CWalkProbe %s %d s=%.2f: no start ground"), *O->GetStringField(TEXT("lv")), int32(O->GetNumberField(TEXT("i"))), O->GetNumberField(TEXT("s"))); continue; }
+			FString Profile = FString::Printf(TEXT("%.0f"), Gz), Why = TEXT("through");
+			const double Len = (O->GetNumberField(TEXT("L")) + 6.0) * 100.0;
+			double Gone = 0.0;
+			for (; Gone < Len; Gone += 25.0)
+			{
+				const FVector2D Next = At + Dir * 25.0;
+				// a wall at the knee or the eye
+				FHitResult Wall;
+				bool bWall = false;
+				for (const double H : { 155.0, 171.0 })
+					bWall |= GetWorld()->LineTraceSingleByChannel(Wall, FVector(At.X, At.Y, Gz + H), FVector(Next.X + Dir.X * 30.0, Next.Y + Dir.Y * 30.0, Gz + H), ECC_Visibility, Params);
+				if (bWall) { Why = FString::Printf(TEXT("wall (%s)"), Wall.GetComponent() ? *Wall.GetComponent()->GetName() : TEXT("?")); break; }
+				double G = 0.0;
+				if (!Down(Next.X, Next.Y, Gz + 150.0, G)) { Why = TEXT("no ground ahead"); break; }
+				if (G < Gz - 150.0) { Why = FString::Printf(TEXT("drop %.0f"), Gz - G); break; }
+				const double Rise = G - Gz;
+				if (Rise > 85.0)
+				{
+					int32 On = 0;
+					const FVector2D C = Next + Dir * 30.0;
+					for (int32 K = 0; K < 8; ++K) { double Hk = 0.0; const double A = K * PI / 4; if (Down(C.X + FMath::Cos(A) * 60.0, C.Y + FMath::Sin(A) * 60.0, G + 50.0, Hk) && Hk >= G - 15.0) ++On; }
+					if (On < 5) { Why = FString::Printf(TEXT("rise %.0f too narrow (%d/8)"), Rise, On); break; }
+				}
+				if (Rise > 2.0)
+				{
+					FHitResult Head;
+					if (GetWorld()->LineTraceSingleByChannel(Head, FVector(Next.X, Next.Y, G + 5.0), FVector(Next.X, Next.Y, G + 186.0), ECC_Visibility, Params))
+					{ Why = FString::Printf(TEXT("headroom %.0f (%s)"), Head.Distance, Head.GetComponent() ? *Head.GetComponent()->GetName() : TEXT("?")); break; }
+				}
+				At = Next;
+				Gz = G;
+				if (int32(Gone) % 50 == 0) Profile += FString::Printf(TEXT(" %.0f"), Gz);
+			}
+			UE_LOG(LogSong2Concert, Log, TEXT("S2CWalkProbe %s %d %s s=%.2f: %s after %.2f m (L %.2f) | %s"), *O->GetStringField(TEXT("lv")), int32(O->GetNumberField(TEXT("i"))),
+				*O->GetStringField(TEXT("label")), O->GetNumberField(TEXT("s")), *Why, Gone / 100.0, O->GetNumberField(TEXT("L")), *Profile);
+			continue;
+		}
+		const double X = O->GetNumberField(TEXT("x")), Y = O->GetNumberField(TEXT("y")), Top = O->GetNumberField(TEXT("top"));
+		FHitResult Hit;
+		const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, FVector(X, Y, Top + 300.0), FVector(X, Y, -40000.0), ECC_Visibility, Params);
+		UE_LOG(LogSong2Concert, Log, TEXT("S2CProbe %s %d %s t=%.2f (%.0f, %.0f): %s"), *O->GetStringField(TEXT("lv")), int32(O->GetNumberField(TEXT("i"))),
+			*O->GetStringField(TEXT("label")), O->GetNumberField(TEXT("t")), X, Y,
+			bHit ? *FString::Printf(TEXT("ground %.0f on %s (%s)"), Hit.ImpactPoint.Z, Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("?"),
+				Hit.GetComponent() && Cast<UStaticMeshComponent>(Hit.GetComponent()) && Cast<UStaticMeshComponent>(Hit.GetComponent())->GetStaticMesh()
+					? *Cast<UStaticMeshComponent>(Hit.GetComponent())->GetStaticMesh()->GetName() : TEXT("?")) : TEXT("no ground"));
+	}
 }
 
 void AS2CShowDirector::HandleWalkSeat(int32 Seat, bool bSitting)
@@ -630,6 +712,7 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 		{
 			Walk.SeatNear = [this](const FVector& Feet) { return FindSeatNear(Feet); };
 			Walk.OnSeatChange = [this](int32 Seat, bool bSitting) { HandleWalkSeat(Seat, bSitting); };
+			Walk.OnHome = [this] { if (HomeBlock == TEXT("FOH")) MoveToFoh(); else MoveToSeat(HomeBlock, HomeRow, HomeNum); };
 		}
 		if (Camera && !bWalkHome)
 		{
@@ -639,6 +722,7 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 		Walk.Update(Dt, GetWorld(), PC, Camera, !Hud || S2C::OpenHudPanel(Hud) == S2C::EHudPanel::None);
 		// the FOH desk's fan-light map (foh-screens.js), drawn while the camera is near the desk
 		if (!bFanMapTried && SceneTime > .5) { bFanMapTried = true; FanMap.Init(this); }
+		if (!bProbed && SceneTime > 1.0) { bProbed = true; ProbeGround(); }
 		if (Camera) FanMap.Update(SceneTime, Camera->GetActorLocation());
 		// and its other three monitors (foh-screens.js): the show, the room, the cues
 		if (!bFohTried && SceneTime > .5)
@@ -1205,7 +1289,9 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 void AS2CShowDirector::DriveLights()
 {
 	const float Show = 1.f - House;
-	for (auto& [Light, Full] : HouseSpots) if (Light) Light->SetIntensity(Full * House);
+	// stopped, the house is lit a little brighter than the web's (the user found it too dark)
+	constexpr float HouseGain = 1.8f;
+	for (auto& [Light, Full] : HouseSpots) if (Light) Light->SetIntensity(Full * House * HouseGain);
 	const FLinearColor Warm = FLinearColor::MakeFromColorTemperature(4600.f);
 	for (int32 I = 0; I < KeyLights.Num(); ++I)
 	{
@@ -1224,10 +1310,10 @@ void AS2CShowDirector::DriveLights()
 		const FMover& M = Spots->Fixtures[K].Mover;
 		MoverLights[I]->SetWorldLocationAndRotation(Spots->Origin[K], FRotationMatrix::MakeFromX(Spots->Dir[K]).ToQuat());
 		MoverLights[I]->SetLightColor(M.Colour);
-		// Aimed into the roof the pool lands on the bright membrane close to the camera's view
-		// and blew out to a hard white disc; keep a dim pool there, full level on the floor and stands.
-		const float Up = FMath::SmoothStep(0.f, .45f, float(Spots->Dir[K].Z));
-		MoverLights[I]->SetIntensity(MoverCandela * FMath::Min(M.Level, 1.f) * .34f * FMath::Lerp(1.f, .22f, Up));
+		// Aimed into the roof the pool lands on the membrane as a round light mark the user does not want: a spot
+		// turned up fades out (the beam itself still shows), full level on the floor and stands.
+		const float Up = FMath::SmoothStep(-.05f, .25f, float(Spots->Dir[K].Z));
+		MoverLights[I]->SetIntensity(MoverCandela * FMath::Min(M.Level, 1.f) * .34f * (1.f - Up));
 	}
 
 	if (Fog)

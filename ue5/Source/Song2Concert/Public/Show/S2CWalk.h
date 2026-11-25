@@ -28,11 +28,13 @@ namespace S2C
 		TFunction<int32(const FVector& Feet)> SeatNear;
 		/** walk.js onSeatChange: the seat underfoot changed while walking or on sitting down (-1: none). */
 		TFunction<void(int32 Seat, bool bSitting)> OnSeatChange;
+		/** walk.js dblclick → reset(): back to the place the listener came in by. */
+		TFunction<void()> OnHome;
 		bool IsSitting() const { return bSitting; }
 
 	private:
 		bool Ground(UWorld* World, float X, float Y, float Top, float& OutZ) const;
-		bool CanStand(UWorld* World, float Dx, float Dy) const;
+		bool CanStand(UWorld* World, float Dx, float Dy);
 		FVector Slide(UWorld* World, FVector Move) const;
 		void BuildIgnores(UWorld* World);
 
@@ -43,7 +45,9 @@ namespace S2C
 		bool bSitting = false;
 		float Still = 0.f;          // seconds stood still (walk.js stillSince)
 		int32 CurrentSeat = -2;     // -2: not yet asked
-		FVector2D DragFrom = FVector2D::ZeroVector;
+		FVector2D DragFrom = FVector2D::ZeroVector, ClickAt = FVector2D::ZeroVector;
+		double ClickTime = -1.0, LastBlockLog = -1.0;
+		FString Blocked;   // why the last move was refused (the log, for places the walk cannot pass)
 		TArray<TWeakObjectPtr<UPrimitiveComponent>> Ignored;
 	};
 }
