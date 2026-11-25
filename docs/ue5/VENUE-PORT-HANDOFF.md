@@ -125,5 +125,5 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | 아레나 | | | | |
 | KSPO DOME | Claude Code | GENERAL 이식 중(`claude/ue5-kspo`, `.worktrees/ue5-kspo`). 웹은 미병합 수정 `codex/kspo-concourse-connection`(`01a10b9`, 층간 통로·360 FOH 단)을 포함해 내보낸다 | | |
 | 시어터 | | | | |
-| 클럽 | | | | |
+| 클럽 | Antigravity | 완료 | `20261126-003029-334-30468` · [pair-club.jpg](../../.ue5-local/captures/club/pair-club.jpg) (QHD GPU 9.97ms/10.29ms, noise 0.0005, 자동화 7/7) · [REPORT](venues/club/REPORT.md) | `S2CShowFixtures.cpp:61` `Z<450` `bFloor` 판정 개선(클럽 천장 조명 오판 해소), `blinders` face(`I_DG1_47`)·헤드 하드코딩 제거 및 플레어 지원, `club.ue.json` 로드·Club IR |
 | 콘서트홀 | | | | |
