@@ -122,7 +122,7 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | --- | --- | --- | --- | --- |
 | 돔 360 | Codex | 패키지 완료, 자동화 7/7, QHD GPU 11.71ms(에디터) / 17.06ms(패키지 시작 구간) | `20261125-205359-814-29216` · `.ue5-local/captures/dome-360/pair-foh.jpg` | 360 카탈로그·FOH, 방위별 리그 큐, 플래시 발광면, FOH 모니터 |
 | 스타디움 | Antigravity | 시작 전 | | |
-| 아레나 | | | | |
+| 아레나 | Codex | GENERAL 패키지 완료, 자동화 7/7, QHD GPU 11.83ms. 360 패키징 중 | `20261125-211401-620-31664` · `.ue5-local/captures/arena/pair-foh.jpg` | 카탈로그·FOH, 베뉴별 리그와 플래시 발광면 |
 | KSPO DOME | | | | |
 | 시어터 | | | | |
 | 클럽 | | | | |
