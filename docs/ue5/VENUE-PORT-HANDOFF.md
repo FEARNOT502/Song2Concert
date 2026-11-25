@@ -121,9 +121,9 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | 베뉴 | 담당 | 상태 | 마지막 패키지 · 캡처 | Claude Code에 요청 |
 | --- | --- | --- | --- | --- |
 | 돔 360 | Codex | 시작 전 | | |
-| 스타디움 | Antigravity | general 완료 (360 진행 중) | `20261125-213921-648-29572` · `.ue5-local/captures/stadium/pair-stadium-general.jpg` (QHD GPU 13.57ms frozen / 15.64ms live, noise 0.0004, 자동화 7/7) | `<key>.ue.json` 로드(카탈로그·fohEye·stageTarget·haze·beamGain), Stadium room/IR, 일반화된 조명·플래시 바인딩(`I_Mesh_225..228`/`I_SG2_51·53`) 및 `house` 디밍, 공용 `M_S2C_LedStrip` SM6 컴파일 오류 수정 |
+| 스타디움 | Antigravity | general·360 완료 | general `20261125-213921-648-29572` · [pair-stadium-general.jpg](../../.ue5-local/captures/stadium/pair-stadium-general.jpg) (QHD GPU 13.57ms/15.64ms, noise 0.0004) · 360 `20261125-230303-405-34956` · [pair-stadium-360.jpg](../../.ue5-local/captures/stadium360/pair-stadium-360.jpg) (QHD GPU 14.50ms/17.31ms, noise 0.0019, 자동화 7/7) | `<key>.ue.json` 로드(카탈로그·fohEye·stageTarget·haze·beamGain·round/turn), Stadium room/IR, 일반화된 조명·플래시 바인딩(`I_Mesh_225..228`/`I_SG2_51·53`/`I_SR3_69·71`/`I_Concert_equipment_2`) 및 `house` 디밍, 공용 `M_S2C_LedStrip` SM6 컴파일 오류 수정 |
 | 아레나 | | | | |
-| KSPO DOME | | | | |
+| KSPO DOME | Claude Code | GENERAL 이식 중(`claude/ue5-kspo`, `.worktrees/ue5-kspo`). 웹은 미병합 수정 `codex/kspo-concourse-connection`(`01a10b9`, 층간 통로·360 FOH 단)을 포함해 내보낸다 | | |
 | 시어터 | | | | |
 | 클럽 | | | | |
 | 콘서트홀 | | | | |
