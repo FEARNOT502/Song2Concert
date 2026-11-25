@@ -13,6 +13,11 @@ EXPORT = os.path.join(REPO, ".ue5-local", "export", "kspo")
 VENUE_JSON = os.path.join(EXPORT, "venue.json")
 VIEW_JSON = os.path.join(REPO, "ue5", "Content", "NonAssets", "Venues", "kspo.ue.json")
 DEST = "/Game/Porting/KspoDome/Venue"
+# per-instance colour (three.js InstancedMesh.instanceColor: the seats' mosaic) for meshes the show does not drive
+COLOR_MASTER = "/Game/Porting/KspoDome/Materials/M_KspoInstanceColor"
+COLOR_MI_DIR = "/Game/Porting/KspoDome/Materials/InstanceColor"
+LIB = unreal.EditorAssetLibrary
+MEL = unreal.MaterialEditingLibrary
 
 
 def log(msg):
@@ -62,6 +67,55 @@ def add_hism(actor, name, mesh):
     return comp
 
 
+def instance_color_master():
+    """Lit, base colour = BaseColorFactor x per-instance custom data 0..2 (linear, as three.js multiplies
+    material.color by instanceColor). Two-sided like the web's seat material (side 2)."""
+    if LIB.does_asset_exist(COLOR_MASTER):
+        mat = unreal.load_asset(COLOR_MASTER)
+        MEL.delete_all_material_expressions(mat)
+    else:
+        folder, name = COLOR_MASTER.rsplit("/", 1)
+        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
+    mat.set_editor_property("two_sided", True)
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+    mat.set_editor_property("used_with_nanite", True)
+
+    def e(cls, x, y, **props):
+        ex = MEL.create_material_expression(mat, cls, x, y)
+        for k, v in props.items():
+            ex.set_editor_property(k, v)
+        return ex
+
+    col = e(unreal.MaterialExpressionPerInstanceCustomData3Vector, -700, 0, data_index=0)
+    factor = e(unreal.MaterialExpressionVectorParameter, -700, -200, parameter_name="BaseColorFactor",
+               default_value=unreal.LinearColor(1, 1, 1, 1))
+    mul = e(unreal.MaterialExpressionMultiply, -400, -100)
+    MEL.connect_material_expressions(factor, "", mul, "A")
+    MEL.connect_material_expressions(col, "", mul, "B")
+    MEL.connect_material_property(mul, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = e(unreal.MaterialExpressionScalarParameter, -400, 150, parameter_name="RoughnessFactor", default_value=0.9)
+    MEL.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    metal = e(unreal.MaterialExpressionScalarParameter, -400, 300, parameter_name="MetallicFactor", default_value=0.0)
+    MEL.connect_material_property(metal, "", unreal.MaterialProperty.MP_METALLIC)
+    MEL.recompile_material(mat)
+    LIB.save_loaded_asset(mat)
+    return mat
+
+
+def instance_color_mi(master, name, facts):
+    mi_name = "MI_Color_" + name
+    path = COLOR_MI_DIR + "/" + mi_name
+    mi = unreal.load_asset(path) if LIB.does_asset_exist(path) else unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        mi_name, COLOR_MI_DIR, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+    mi.set_editor_property("parent", master)
+    c = facts.get("color") or [1, 1, 1]
+    MEL.set_material_instance_vector_parameter_value(mi, "BaseColorFactor", unreal.LinearColor(c[0], c[1], c[2], 1.0))
+    MEL.set_material_instance_scalar_parameter_value(mi, "RoughnessFactor", float(facts.get("roughness") if facts.get("roughness") is not None else 1.0))
+    MEL.set_material_instance_scalar_parameter_value(mi, "MetallicFactor", float(facts.get("metalness") or 0.0))
+    LIB.save_loaded_asset(mi)
+    return mi
+
+
 def open_map():
     levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
     if unreal.EditorAssetLibrary.does_asset_exist(MAP_PATH):
@@ -107,11 +161,24 @@ def main():
     if len(floor_names) != 2 or len(floor_count) != 1:
         raise RuntimeError("Expected two mesh parts per field chair")
     stats["floor_chairs"] = floor_count.pop()
+    driven = set(venue.get("fixtureMeshes", {}).values()) | set(venue.get("flashMeshes", {}))   # the show colours these
+    color_master = None
+    stats["instance_colors"] = {}
     for item in venue["instances"]:
         name = item["name"]
         is_seat = name in seat_names or name in floor_names
         comp = add_hism(seats if is_seat else host, name, meshes[name])
+        colors = item.get("instanceColors") if name not in driven else None
+        if colors:
+            comp.set_num_custom_data_floats(3)
         comp.add_instances([web_transform(t) for t in item["transforms"]], False, True)
+        if colors:
+            for idx in range(item["count"]):
+                for k in range(3):
+                    comp.set_custom_data_value(idx, k, float(colors[idx * 3 + k]), False)
+            color_master = color_master or instance_color_master()
+            comp.set_material(0, instance_color_mi(color_master, name, venue["meshes"][name]["materials"][0]))
+            stats["instance_colors"][name] = len({tuple(colors[i:i + 3]) for i in range(0, len(colors), 3)})
         count = comp.get_instance_count()
         if count != item["count"]:
             raise RuntimeError("%s: %d instances, expected %d" % (name, count, item["count"]))
@@ -119,7 +186,7 @@ def main():
         stats["instances"] += count
         if is_seat:
             stats["seat_instances"] += count
-        if item.get("instanceColors"):
+        if item.get("instanceColors") and not colors:
             stats["instance_colors_ignored"].append(name)
     stats["stand_seats"] = stats["seat_instances"] - stats["floor_chairs"] * 2
 

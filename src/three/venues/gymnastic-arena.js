@@ -158,6 +158,9 @@ function upperStands(root, mat) {
   // every section meets cleanly with zero step breaks, topped by the solid
   // paneled rear wall, fascia ring beam, and upper drum.
   const parts = [
+    // the riser in front of that first tier, down to the 2F rake's last tread (9.73): without it a 0.22 m slit
+    // under the tier's edge showed the lit concourse through every 2F section's back rows
+    plateGeometry(gymSector(0, 360, 57.1, 57.25), 9.70, 9.96),
     plateGeometry(gymSector(0, 360, 57.1, TOP.r1 + .05), 9.95, 10.14),
     plateGeometry(gymSector(0, 360, 58.35, TOP.r1 + .05), 10.10, 10.78),
     plateGeometry(gymSector(213.8, 224.5, 57.45, 58.45), 10.10, 10.46),

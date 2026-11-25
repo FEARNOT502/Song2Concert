@@ -126,7 +126,7 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | 돔 360 | Codex | 완료(커밋 `749c93b`, `codex/ue5-venues`). 자동화 7/7, QHD GPU 11.71ms(에디터) / 17.06ms(패키지 시작 구간) | `20261125-205359-814-29216` · `.ue5-local/captures/dome-360/pair-foh.jpg` | 360 카탈로그·FOH, 방위별 리그 큐, 플래시 발광면, FOH 모니터 |
 | 스타디움 | Antigravity | GENERAL 완료(미커밋), 360 진행 중. 자동화 7/7, QHD GPU 13.57ms 정지 / 15.64ms 재생 | `20261125-213921-648-29572` · `.ue5-local/captures/stadium/pair-stadium-general.jpg` | `<key>.ue.json` 로드(카탈로그·fohEye·stageTarget·haze·beamGain), Stadium room/IR, 일반화된 조명·플래시 바인딩(`I_Mesh_225..228`/`I_SG2_51·53`), `house` 디밍. 공용 `M_S2C_LedStrip` SM6 컴파일 오류를 고쳤다고 함(공용 자산 수정이라 합칠 때 확인) |
 | 아레나 | Codex | GENERAL·360 완료(커밋 `124a93a`·`e9b421f`). 자동화 각각 7/7, QHD GPU 11.83 / 12.69ms | `20261125-211401-620-31664` · `.ue5-local/captures/arena/pair-foh.jpg` / `20261125-213955-247-35116` · `.ue5-local/captures/arena-360/pair-foh.jpg` | 카탈로그·FOH, 베뉴별 리그와 플래시 발광면 |
-| KSPO DOME | Claude Code | GENERAL 패키지 완료(`claude/ue5-kspo`, 미커밋). 재생 중 천장 소등 반영. QHD·자동화·360은 아직 | `20261126-001027-833-16060` · `.ue5-local/captures/kspo/pair-foh-roofdark.jpg` | 베뉴 선택에 `kspo.ue.json`·카탈로그·FOH 데크 연결, 콘코스 안에서만 콘코스 조명 |
+| KSPO DOME | Claude Code | GENERAL·360 패키지 완료(`claude/ue5-kspo`). 자동화 7/7, QHD GPU 12.4ms(재측정 필요). 좌석 6색, 2F 라이저 틈 웹·UE 수정, 재생 중 천장 소등. 360은 코러스 때 스탠드가 과하게 밝음(다음 작업) | `20261126-014828-663-2832` · `.ue5-local/captures/kspo/pair-foh-roofdark.jpg`, `.ue5-local/captures/kspo-360/pair-foh.jpg` | 베뉴 선택에 `kspo*.ue.json`·카탈로그·FOH 데크 연결, 콘코스 안에서만 콘코스 조명 |
 | 시어터 | Codex | OPEN PIT 이식 중 | | 층별 좌석 피커, 뮤지컬·콘서트 리그 역할 |
 | 클럽 | | | | |
 | 콘서트홀 | | | | |
