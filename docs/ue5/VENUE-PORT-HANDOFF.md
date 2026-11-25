@@ -124,6 +124,6 @@ GUI 금지, push·main 병합 금지). C++ 가 필요하면 진행 표 "Claude C
 | 스타디움 | Antigravity | 시작 전 | | |
 | 아레나 | Codex | GENERAL·360 패키지 완료, 자동화 각각 7/7, QHD GPU 11.83 / 12.69ms | `20261125-211401-620-31664` · `.ue5-local/captures/arena/pair-foh.jpg` / `20261125-213955-247-35116` · `.ue5-local/captures/arena-360/pair-foh.jpg` | 카탈로그·FOH, 베뉴별 리그와 플래시 발광면 |
 | KSPO DOME | Claude Code | GENERAL 이식 중(`claude/ue5-kspo`, `.worktrees/ue5-kspo`). 웹은 미병합 수정 `codex/kspo-concourse-connection`(`01a10b9`, 층간 통로·360 FOH 단)을 포함해 내보낸다 | | |
-| 시어터 | Codex → Claude Code | OPEN PIT 플라스크 및 재생 중 객석 소등 확인. OP SEATING 좌석·장면 내보내기 후 인계 | `20261125-233602-099-32176` · `.ue5-local/captures/theater/pair-musical-20s.jpg` | OP SEATING 맵·패키지·검증, 층별 좌석 피커, 뮤지컬 빔 밝기·곡별 팔레트 |
+| 시어터 | Codex → Claude Code(서브에이전트) | OPEN PIT·OP SEATING 패키지 완료(한 패키지에 두 맵). 자동화 7/7(에디터). QHD GPU 10.01 / 10.30ms(내부 75%). 걷기 충돌 폴백 수정, 노출 보정(PPV bias −2.0)으로 빔·장면 밝기를 웹에 맞춤, OP 콘서트 무대의 비계 타워·계단 제거(웹·UE) | `20261126-014846-791-35356` · `.ue5-local/captures/theater/pair-final.jpg` / `.ue5-local/captures/theater-op/pair-final.jpg` | 시어터 피커 지도·행 이름(`OP 1` 등)과 `theater*.ue.json`을 베뉴 선택에 연결, 시어터 리그(뮤지컬 추적등·콘서트 백라이트·붐·FOH)를 곡 시점으로 구동(지금은 재생 한 순간 고정), 관객 림·워시, 선반·무대 세트 구간별 색 |
 | 클럽 | | | | |
 | 콘서트홀 | | | | |

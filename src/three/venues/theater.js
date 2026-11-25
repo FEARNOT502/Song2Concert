@@ -156,7 +156,8 @@ export function buildTheater(ctx) {
     ctx.addScreen(screen, aspect, 'main');
     const steel = std({ color: 0x1b1a1c, metalness: 0.8, roughness: 0.45 });
     practical = new THREE.MeshBasicMaterial({ color: KELVIN(2600).clone().multiplyScalar(6), toneMapped: false });
-    for (const side of [-1, 1]) {
+    // OP SEATING's concert stage has no scaffold towers (with their stairs and lamps); they stay for the lab's fallback
+    if (!concert) for (const side of [-1, 1]) {
       const tw = [];
       const x0 = side * 5.2;
       for (const [dx, dz] of [[-0.9, -0.9], [0.9, -0.9], [-0.9, 0.9], [0.9, 0.9]]) { const p = new THREE.BoxGeometry(0.12, 6.4, 0.12); p.translate(x0 + dx, DECK + 3.2, -2.6 + dz); tw.push(p); }

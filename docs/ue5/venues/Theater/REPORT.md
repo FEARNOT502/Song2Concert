@@ -18,38 +18,45 @@
 - 웹 조명을 정지·재생 상태에서 각각 계측했다. 재생 시 작업대 키 1개, 선반 워시 2개, 무대 추적등 2개와 그 빔 2개가 남는다. UE에는 이 배치와 통로 표시점 76개를 적용했다. 스크린 커맨드렛에서 LED 0개를 확인했다.
 - 기존 객석 스폿 11개에 더해 벽·발코니·복도·막의 광원을 34개 스폿으로 표현하고 모두 `S2C.HouseSpot`을 붙였다. 여기에는 원본의 사각광원 4개, 점광원 11개, 스폿 8개가 포함된다. 재생 중 객석 광원과 장식 발광이 `House` 값에 따라 내려가며 피난 표지와 통로 표시등을 유지한다.
 
+## Claude Code(서브에이전트) 마무리 작업
+
+Codex가 멈춘 뒤 Claude Code(서브에이전트)가 아래를 더했다. 아래 수치는 최종 패키지 기준이다.
+
+- **걷기 충돌**: `ue5/scripts/venues/Theater/fix_collision.py`를 새로 만들었다. `/Game/Porting/Theater/Venue/Structure`의 Nanite 메시 128개를 폴백 `PERCENT_TRIANGLES` 100%로 바꿨다. 반투명이라 Nanite가 꺼진 1개는 그대로 두었다. 42개 메시의 폴백 삼각형이 늘었다. 예를 들어 `S_mesh_0_1_1`은 2,058개에서 34,248개, `S_Mesh_62`는 1,038개에서 12,180개가 됐다. 로그는 `.ue5-local/logs/theater-claude-fix_collision.log`다. 패키지 안에서 직접 걸으며 확인하지는 않았다.
+- **빔과 노출**: 웹은 고정 노출(`grade.exposure 1.25`)로 그리지만, UE의 자동 노출은 어두운 객석에서 화면을 끌어올렸다. 그래서 추적등 빔이 웹의 약 13~15배, 선반이 6~8배 밝았다(선형 평균). 빔 셰이더의 문제가 아니었다. 패키지 맵에 `r.ExposureOffset`을 주어 값을 찾았고, `create_show.py`의 PPV에 `auto_exposure_bias = −2.0`을 넣었다(같은 값을 PPV에 넣으면 커맨드 변수보다 어두워 −2.7이 아닌 −2.0으로 맞췄다). 빔 재질은 공용 `M_S2C_Beam` 그대로다.
+- **정지 상태의 객석등 복귀**: 곡이 끝난 뒤(곡 142.5초) 디렉터 로그가 `playing=0 house=1.000`이고, 화면에서 벽 그레이저·발코니 램프·객석이 다시 밝아진 것을 확인했다(`.ue5-local/runs/20261126-015818/printwindow.png`, 최종 패키지, 실행 후 215초).
+
 ## 패키지
 
-- 소등 보정 Win64 Development 패키지는 `20261125-233602-099-32176`이다. `-WaitForUATMutex`로 `BuildCookRun` 274.56초, 종료 코드 0. 검증된 실행 바이너리를 재사용하고 변경된 맵과 재질을 다시 쿠킹했다.
-- 플라스크 수정 패키지 `20261125-231356-847-34028`은 `/Game/Maps/Theater`에서 WAV를 재생했고 게임과 부트스트랩이 정상 종료했다. 실행 중 오디오 버퍼 언더런과 패키징 중 공용 `M_S2C_LedStrip` 셰이더 경고가 있었다.
+- 최종 Win64 Development 패키지는 `20261126-014846-791-35356`이다. `/Game/Maps/Theater`와 `/Game/Maps/TheaterOp`이 함께 들어 있다. `Package-Win64.ps1`(`-WaitForUATMutex`) BuildCookRun 242.00초, UAT 종료 코드 0이다. `DefaultGame.ini`에 `+MapsToCook=(FilePath="/Game/Maps/TheaterOp")` 한 줄을 더했다.
+- 같은 날 중간 패키지 `20261126-002256-830-35676`(타워 제거 전), `20261126-011623-750-3964`(노출 보정 전), `20261126-013227-537-34872`(노출 −2.7)를 거쳤다. 모두 종료 코드 0이다.
+- `/Game/Maps/Theater`를 열어 WAV를 끝까지 재생했고 게임과 부트스트랩이 종료 코드 0으로 끝났다.
+- Codex의 이전 패키지는 `20261125-233602-099-32176`(객석 소등), `20261125-231356-847-34028`(플라스크)이다.
 
 ## QHD GPU
 
-- 플라스크 수정 패키지는 RTX 2070에서 QHD(2560×1440), 내부 렌더 100%로 `stat unit` GPU **17.09 ms**, 프레임 **18.39 ms**를 기록했다. 캡처는 `.ue5-local/runs/20261125-231717/printwindow.png`에 있다.
+- 최종 패키지, RTX 2070, QHD(2560×1440) 창, 내부 렌더 75%(1920×1080), 재생 중 `stat unit`에서 **GPU 10.01 ms**를 기록했다. 같은 프레임의 Frame은 31.88 ms, Draw는 33.89 ms로, 같은 PC에서 돌던 다른 작업 트리 작업의 영향으로 보인다. 캡처는 `.ue5-local/runs/20261126-020344/printwindow.png`다. Codex의 이전 측정은 내부 렌더 100%에서 GPU 17.09 ms였다.
 
 ## 자동화
 
-- 플라스크 수정 패키지 기준 `Song2Concert` 자동화 **7/7**, 종료 코드 0. 테스트 실행 전 엔진 시작 구간에 `Condition failed` 15줄이 있었으며, 로그는 `.ue5-local/logs/theater-flasks-automation.log`에 있다.
+- 에디터 커맨드렛(`UnrealEditor-Cmd … -nullrhi -ExecCmds="Automation RunTests Song2Concert; Quit"`)에서 `Song2Concert` 자동화 **7/7 Success**, `TEST COMPLETE. EXIT CODE: 0`이다. 테스트 전 엔진 시작 구간에 `Condition failed` 15줄이 있다(이전과 같음). 로그는 `.ue5-local/logs/theater-claude-automation.log`다.
+- 패키지 exe로 돌리면 테스트가 3개만 잡힌다. 그중 `SongMapVectors`와 `Palette`는 패키지에 없는 `docs/ue5/analysis/vectors/*.raw`와 `docs/ue5/palette/expected.json`을 찾지 못해 실패한다(종료 코드 −1). 콘텐츠 문제가 아니라 테스트 자료 경로 문제다. 이전 보고들도 에디터에서 7/7을 쟀다.
 
 ## 웹 비교 조건
 
-- 웹은 896×504 데스크톱 레이아웃과 웹 기본 저품질 프리셋을 사용했다. 1F 9열 23번에서 실제 WAV를 재생한 뒤, 20.00초(verse), 42.01초(pre), 52.01초(chorus)를 웹과 UE에서 같은 시각으로 비교했다. 시트는 `.ue5-local/captures/theater/pair-before-house-blackout.jpg`에 있다. 선반 배열, 작업대, 관객 등은 같은 구도로 들어온다.
-- 최종 패키지 20.00초 확대 캡처 `.ue5-local/captures/theater/flasks-closeup.png`에서 양쪽 선반과 작업대의 플라스크 색과 형태를 직접 확인했다.
-- 소등 보정본은 같은 좌석의 20.01초를 웹과 UE에서 직접 비교했다. `.ue5-local/captures/theater/pair-musical-20s.jpg`와 `.ue5-local/captures/theater/musical-playback.png`에 저장했다. 같은 양쪽 벽 영역의 평균 픽셀 밝기가 약 76/255에서 0/255로 떨어졌고, 무대·플라스크·추적등 두 줄이 남았다.
-- UE의 추적등 빔은 웹보다 밝다. 곡 구간별 무대 세트 색 전환과 일반 장면 인스턴스 `I_Mesh_98`의 색 적용은 후속 작업이다. 관객 색에는 웹의 개인별 데이터를 적용했다.
-
-## 후속 인계
-
-- 추가 곡 시각의 정확한 나란히 비교, 정지 상태의 객석등 복귀, 소등 보정 패키지의 QHD·자동화 재측정은 인계 시점에 확인이 끝나지 않았다.
-- OP SEATING의 이식 상태는 `docs/ue5/venues/TheaterOp/REPORT.md`에 있다.
+- 웹은 896×504 데스크톱 레이아웃과 웹 기본 저품질 프리셋을 사용했다. 1F 9열 23번에서 실제 WAV(`pop-structure-44k.wav`)를 재생한 뒤, 20초(verse), 42초(pre), 52초(chorus)를 웹과 UE에서 같은 시각으로 비교했다. UE는 1600×900, `-S2CNoHud`다.
+- 최종 시트는 `.ue5-local/captures/theater/pair-final.jpg`다. 노출 보정 전 시트는 `.ue5-local/captures/theater/pair-claude.jpg`다. Codex의 이전 시트는 `pair-before-house-blackout.jpg`와 `pair-musical-20s.jpg`다.
+- 최종 패키지에서 선형 평균 밝기는 웹 대비 추적등 빔 구역 0.55–0.66배, 선반 0.94–1.25배, 작업대 1.15–1.47배다. 보정 전에는 각각 13–15배, 6–8배, 약 4.7배였다. 빔은 부드러운 원뿔로 위에서 무대로 내려오고 끝으로 갈수록 옅어진다.
+- 남은 차이: 웹의 선반 색은 구간마다 청록·초록으로 바뀌지만 UE는 파란색으로 고정이다. 웹은 재생 중에도 관객 머리 윤곽이 보이지만 UE 관객은 거의 검다. 일반 장면 인스턴스 `I_Mesh_98`의 인스턴스별 색은 적용하지 않았다.
 
 ## Claude Code에 요청
 
 - 시어터 좌석 피커의 층별 지도와 행 이름, `theater.ue.json`과 맵을 베뉴 선택에 연결한다.
-- OPEN PIT의 뮤지컬 조명과 OP SEATING의 공연 조명을 구분하고 프로파일과 팔로우스폿 역할을 지원한다.
+- OPEN PIT의 뮤지컬 조명과 OP SEATING의 공연 조명을 구분하고 프로파일과 팔로우스폿 역할을 지원한다. 지금 빔은 재생 상태의 한 순간을 고정 배치한 것이라 곡 시점마다 같다.
+- 관객 셰이더에 웹의 림·워시(`cu.uRimColor`, `cu.uWash`)를 넣는다.
 - 객석등 페이드에서 스폿 외에 원본의 점광원·사각광원도 직접 구동할 수 있게 한다. 뮤지컬 무대 세트의 구간별 색과 빔 강도를 곡에 맞춰 구동한다.
 
 ## 재현
 
 1. `npm.cmd run build -- --configLoader native` 뒤 이 폴더의 `export-seats.mjs`, `export-scene.mjs`, `export-crowd.mjs`, `export-rig.mjs`, `export-screens.mjs`를 순서대로 실행한다.
-2. `ue5/scripts/venues/Theater/`의 임포트, 재질, 맵, 관객, 쇼, 스크린 스크립트를 차례로 UE 커맨드렛에서 실행한다.
+2. `ue5/scripts/venues/Theater/`의 `import_scene.py`, `convert_materials.py`, `fix_collision.py`, `assemble_map.py`, `create_crowd.py`, `create_show.py`, `create_screens.py`를 차례로 UE 커맨드렛(`-run=pythonscript`)에서 실행한다.

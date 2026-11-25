@@ -18,6 +18,7 @@ MATERIAL_DIR = "/Game/Porting/Theater/Materials"
 MPC_PATH = "/Game/Porting/Show/MPC_S2CShow"
 MEL = unreal.MaterialEditingLibrary
 LIB = unreal.EditorAssetLibrary
+EXPOSURE_BIAS = -2.0
 
 
 def log(msg):
@@ -324,7 +325,11 @@ def main():
     ppv = spawn(unreal.PostProcessVolume, unreal.Vector(0, 1400, 500), label="Theater_PostProcess", tags=["S2C.PPV"])
     ppv.set_editor_property("unbound", True)
     settings = ppv.get_editor_property("settings")
-    _set(settings, {"override_auto_exposure_min_brightness": True, "auto_exposure_min_brightness": 0.0,
+    # The web draws the theater at a fixed exposure (grade.exposure 1.25); UE's eye adaptation lifted the dark house
+    # several times over it (beams and the lit set at 20/42/52 s, measured against capture-web-show.mjs). Found with
+    # r.ExposureOffset on the packaged map; as a PPV bias -2.7 came out about 1.5-2x darker than the cvar, so -2.0.
+    _set(settings, {"override_auto_exposure_bias": True, "auto_exposure_bias": EXPOSURE_BIAS,
+                    "override_auto_exposure_min_brightness": True, "auto_exposure_min_brightness": 0.0,
                     "override_auto_exposure_max_brightness": True, "auto_exposure_max_brightness": 3.0,
                     "override_bloom_intensity": True, "bloom_intensity": 0.55})
     ppv.set_editor_property("settings", settings)

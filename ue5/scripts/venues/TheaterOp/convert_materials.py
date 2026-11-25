@@ -21,22 +21,28 @@ def log(msg):
 # ------------------------------------------------------------------ masters
 
 def show_level_for(mesh_name, facts, textures, kind):
-    """How much of a slot's own light stays on while a song plays (house = 0).
+    """How much of a slot's own light stays on while a song plays (house = 0), after theater.js update().
 
-    The building (structure meshes "S_*": stand faces, concourses, vomitories, passages, ring and ceiling lenses) goes
-    dark; screens and displays (textured, or the LED screen panels), the stage LED strips and the equipment's own
-    indicators (instanced "I_*") keep theirs. The user asked for the concourse and vomitory lights to be off in the show.
+    The theater building's glow follows the house: the ceiling and balcony lamps (lampMat, ceiling.setHouse) and the
+    apron strip (lipM, 0.25 * house) go dark, as in OPEN PIT. What stays: the exit signs, textured signs and the LED
+    wall, the LED wall's accent bezel (stage.js: 0.7 + glow * 0.6), the band gear's status LEDs (constant emissive),
+    and the towers' practical lamps at half (KELVIN(2600) * (6 * house + 3 * live)).
     """
-    # fixture lenses (truss/floor movers, 4F beams, blinders, strobes, footlights): dark glass in the show, the beam's
-    # own hot spot at the lens (M_S2C_Beam) is the light; full with the house up as before
-    if "lens" in mesh_name.lower():
-        return 0.03
-    if mesh_name.startswith("I_"):
+    if facts.get("type") == "ShaderMaterial" or "BaseColorTexture" in textures:
         return 1.0
-    if "BaseColorTexture" in textures or facts.get("type") == "ShaderMaterial":
-        return 1.0
-    if mesh_name.startswith("S_LED_"):
-        return 1.0
+    if kind == "unlit":
+        r, g, b = facts.get("color") or (0.0, 0.0, 0.0)
+        if g > 1.0 and g > max(r, b) * 3.0:            # exit signs
+            return 1.0
+        if r > 5.0:                                    # concert tower practicals: 6 with the house up, 3 in the show
+            return 0.5
+        if abs(r - 0.7) < 0.01 and abs(g - 0.2166) < 0.01 and abs(b - 0.0417) < 0.01:   # LED bezel, accent * 0.7
+            return 1.0
+        # the fixtures' lens instances (white MeshBasicMaterial, rig.js iLens) and the house lamps: dark glass in
+        # the show; the beams' own hot spots (M_S2C_Beam) are the light
+        return 0.03 if mesh_name.startswith("I_") else 0.0
+    if mesh_name.startswith("I_") and any(facts.get("emissive") or (0, 0, 0)) and (facts.get("emissiveIntensity") or 0) > 0:
+        return 1.0                                     # band gear status LEDs and the vocal mic's tally lamp
     return 0.0
 
 
