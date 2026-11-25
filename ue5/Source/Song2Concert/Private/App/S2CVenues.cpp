@@ -56,7 +56,12 @@ void S2C::FVenueCatalog::Load()
 			O->TryGetStringField(TEXT("type"), I.Type);
 			I.Capacity = O->GetStringField(TEXT("capacity"));
 			I.Short = ShortCount(I.Capacity);
-			if (const TSharedPtr<FJsonObject>* A; O->TryGetObjectField(TEXT("acoustics"), A)) (*A)->TryGetStringField(TEXT("rt60"), I.Rt60);
+			if (const TSharedPtr<FJsonObject>* A; O->TryGetObjectField(TEXT("acoustics"), A))
+			{
+				(*A)->TryGetStringField(TEXT("rt60"), I.Rt60);
+				// every figure as data.js writes it (the FOH room monitor shows them)
+				for (const auto& [K, Val] : (*A)->Values) { FString Str; if (Val->TryGetString(Str)) I.Acoustics.Add(FString(K), Str); }
+			}
 			if (const TSharedPtr<FJsonObject>* P; O->TryGetObjectField(TEXT("position"), P))
 			{
 				(*P)->TryGetStringField(TEXT("distance"), I.Distance);

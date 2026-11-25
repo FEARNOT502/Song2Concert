@@ -305,6 +305,7 @@ void US2CLibrarySubsystem::PlayFront()
 	US2CAudioSubsystem* A = Audio();
 	if (!A || Queue.IsEmpty()) return;
 	PlayingPath = Queue[0].Path;
+	++LoadSerial;
 	bWasPlaying = false;
 	A->LoadAndPlay(PlayingPath);
 }

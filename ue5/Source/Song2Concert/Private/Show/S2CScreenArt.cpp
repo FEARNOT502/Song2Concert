@@ -162,7 +162,11 @@ UTextureRenderTarget2D* S2C::MakeScreenTarget(UObject* Outer, float Aspect, int3
 	RT->bForceLinearGamma = true;     // holds sRGB values, decoded by M_S2C_LedScreen
 	RT->ClearColor = FLinearColor::Black;
 	RT->bAutoGenerateMips = true;
+	RT->Filter = TF_Trilinear;
 	RT->MipsSamplerFilter = TF_Trilinear;
+	RT->LODGroup = TEXTUREGROUP_World;
+	RT->LODBias = 0;
+	RT->AddressX = RT->AddressY = TA_Clamp;
 	RT->InitAutoFormat(Width, FMath::Max(1, FMath::RoundToInt(Width / Aspect)));
 	RT->UpdateResourceImmediate(true);
 	return RT;

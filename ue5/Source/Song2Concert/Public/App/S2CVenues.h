@@ -10,6 +10,7 @@ namespace S2C
 	struct FVenueInfo
 	{
 		FString Id, Name, Type, Capacity, Short, Rt60, Distance, FirstReflection, Floor;
+		TMap<FString, FString> Acoustics;   // data.js acoustics: "rt60", "rt60 @125Hz", "bass ratio", "spaciousness", "warmth", "level"
 		float Wet = 62.f;
 		bool bAvailable = false;   // ported to UE (the dome only, for now)
 	};

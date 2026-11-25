@@ -209,6 +209,21 @@ int32 SS2CMark::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&
 		Disc(Out, Layer + 1, G, FVector2f(14, 12) * K, 1.2f * K, Ac);
 		return Layer + 1;
 	}
+	if (Kind == EKind::Spinner)
+	{
+		// BottomTransport.jsx PlayFace: a ring (border-2 black/20) with its top quarter solid, animate-spin (1 s a turn)
+		const FLinearColor C = Color.Get();
+		const float R = Size / 2 - 1.f, Turn = float(FMath::Fmod(FPlatformTime::Seconds(), 1.0)) * 2 * PI;
+		auto Arc = [&](float A0, float A1, const FLinearColor& Col, int32 Layer0)
+		{
+			TArray<FVector2f> P;
+			for (int32 I = 0; I <= 24; ++I) { const float A = FMath::Lerp(A0, A1, I / 24.f) + Turn; P.Add(FVector2f(Size / 2 + R * FMath::Cos(A), Size / 2 + R * FMath::Sin(A))); }
+			Lines(Out, Layer0, G, P, Col, 2.f);
+		};
+		Arc(0, 2 * PI, FLinearColor(C.R, C.G, C.B, C.A * .2f), Layer);
+		Arc(-.75f * PI, -.25f * PI, C, Layer + 1);
+		return Layer + 1;
+	}
 	if (Kind == EKind::Chevron)
 	{
 		// the arrow Chrome draws in a <select> (a 12 px box)

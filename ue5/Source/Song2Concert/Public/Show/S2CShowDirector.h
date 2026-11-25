@@ -11,6 +11,9 @@
 #include "S2CPlaybackTypes.h"
 #include "Show/S2CWebRig.h"
 #include "Show/S2CSyncProbe.h"
+#include "Show/S2CFanMap.h"
+#include "Show/S2CFohScreens.h"
+#include "Show/S2CWalk.h"
 #include "S2CShowDirector.generated.h"
 
 class UMaterialParameterCollection;
@@ -92,6 +95,10 @@ public:
 
 	/** Moves the view to a dome GENERAL seat (block, row, number), as the web's venue picker does. */
 	UFUNCTION(BlueprintCallable, Category = "Song2Concert") bool MoveToSeat(const FString& Block, int32 Row, int32 Num);
+	/** The FOH listener's place (dome.js: the back of the field's seats, on the 1 m deck, standing). */
+	bool MoveToFoh();
+	/** A file is being decoded for the player (the transport's loading ring). */
+	bool IsLoading() const { return !PendingLoad.IsEmpty(); }
 	FString SeatBlock = TEXT("A25");
 	int32 SeatRow = 6, SeatNum = 4;
 	/** The loaded track as the screens show it (tags, else the file name). */
@@ -144,11 +151,11 @@ private:
 		float Aperture = 0.108f;
 	};
 
-	/** The blinders (warm, at the house) and strobes (cold bars): lamp faces, a wide beam each, a real light each. */
+	/** The blinders (warm, at the house) and strobes (cold bars): lamp faces, a wide beam each, a flare each, a real light each. */
 	struct FFlashBank
 	{
 		bool bBlinder = true;
-		TObjectPtr<UInstancedStaticMeshComponent> Beam, Face;
+		TObjectPtr<UInstancedStaticMeshComponent> Beam, Face, Flare;
 		TArray<TObjectPtr<USpotLightComponent>> Lights;
 		TArray<float> Level;
 		float Candela = 0.f;
@@ -191,6 +198,27 @@ private:
 	bool bEffects = true;
 	struct FHiddenInstance { TObjectPtr<UInstancedStaticMeshComponent> Ism; int32 Index = 0; FTransform Transform; };
 	TArray<FHiddenInstance> HiddenAtSeat;
+	void RestoreSeatCrowd();
+	/** The person and the light stick in the place a listener takes step out (returned by RestoreSeatCrowd). */
+	void HideCrowdAt(const FVector& Place);
+	/** stands.js seatFinder: the catalogue's seats in 2 m cells, built on the first step. */
+	struct FSeatSpot { FVector Place; FString Block; int32 Row = 0, Num = 0; };
+	TArray<FSeatSpot> SeatSpots;
+	TMap<FIntPoint, TArray<int32>> SeatCells;
+	int32 FindSeatNear(const FVector& Feet);
+	void HandleWalkSeat(int32 Seat, bool bSitting);
+	FString HomeBlock = TEXT("A25");
+	int32 HomeRow = 6, HomeNum = 4;
+	S2C::FWalk Walk;
+	S2C::FFanMap FanMap;
+	S2C::FFohScreens FohScreens;
+	bool bFohTried = false;
+	TArray<float> AnalysisPcm, MapPeaks;   // the decoded song (the FOH analyser) and its waveform outline
+	int32 AnalysisRate = 0, NextPart = -1;
+	bool bFanMapTried = false;
+	bool bWalkHome = false;
+	FString PendingLoad;
+	int32 SeenLoadSerial = 0;
 	float SmoothedDt = 1.f / 60.f;
 	double DisplayLead = 0.0;
 	int32 ScreenDumpCount = 0;

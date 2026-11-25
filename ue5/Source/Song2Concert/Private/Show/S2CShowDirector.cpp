@@ -1,4 +1,4 @@
-﻿#include "Show/S2CShowDirector.h"
+#include "Show/S2CShowDirector.h"
 
 #include "Analysis/S2CSongMap.h"
 #include "Audio/S2CAudioSubsystem.h"
@@ -27,6 +27,7 @@
 #include "App/S2CHud.h"
 #include "App/S2CLibrary.h"
 #include "App/S2CVenues.h"
+#include "Misc/App.h"
 #include "Components/RectLightComponent.h"
 #include "TextureResource.h"
 #include "Show/S2CTrackMeta.h"
@@ -168,6 +169,8 @@ void AS2CShowDirector::BeginPlay()
 	UpdateScreens(FString());
 	// the app's chrome (top/bottom bars, song and venue pickers); -S2CNoHud for clean captures
 	if (!FParse::Param(FCommandLine::Get(), TEXT("S2CNoHud"))) Hud = S2C::CreateHud(this);
+	// keep playing when the window is in the background or minimised (the engine mutes an unfocused game by default)
+	FApp::SetUnfocusedVolumeMultiplier(1.f);
 	// test hooks: -S2CLibraryFolder=<dir>, -S2CEnqueueAll (once the scan is done), -S2CPanel=library|venue|help
 	if (US2CLibrarySubsystem* Library = GetGameInstance()->GetSubsystem<US2CLibrarySubsystem>())
 	{
@@ -216,6 +219,33 @@ void AS2CShowDirector::BeginPlay()
 		AudioSubsystem() ? TEXT("found") : TEXT("not built yet"));
 }
 
+void AS2CShowDirector::RestoreSeatCrowd()
+{
+	for (const FHiddenInstance& H : HiddenAtSeat)
+	{
+		if (H.Ism) H.Ism->UpdateInstanceTransform(H.Index, H.Transform, true, true, true);
+	}
+	HiddenAtSeat.Reset();
+}
+
+bool AS2CShowDirector::MoveToFoh()
+{
+	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+	AActor* Camera = PC ? PC->GetViewTarget() : nullptr;
+	if (!Camera) return false;
+	// dome.js buildDome: eye = (0, 1.6 + 1.0, 122) web metres, looking at the stage target
+	const FVector Eye(0.0, 12200.0, 260.0);
+	const FVector Target = S2C::FVenueCatalog::Get().StageTargetUE();
+	Camera->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
+	Walk.Home(Eye, Target, 160.f);
+	bWalkHome = true;
+	RestoreSeatCrowd();
+	SeatBlock = HomeBlock = TEXT("FOH");
+	SeatRow = SeatNum = HomeRow = HomeNum = 0;
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: FOH"));
+	return true;
+}
+
 bool AS2CShowDirector::MoveToSeat(const FString& Block, int32 Row, int32 Num)
 {
 	// walk.js sitAt: the seated eye over the seat, looking at the stage; the person and the light stick that
@@ -224,16 +254,22 @@ bool AS2CShowDirector::MoveToSeat(const FString& Block, int32 Row, int32 Num)
 	const S2C::FSeat* Seat = Venues.Find(Block, Row, Num);
 	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	AActor* Camera = PC ? PC->GetViewTarget() : nullptr;
+	if (Block == TEXT("FOH")) return MoveToFoh();
 	if (!Seat || !Camera) return false;
 	const FVector Eye = Venues.EyeUE(*Seat);
 	Camera->SetActorLocationAndRotation(Eye, (Venues.StageTargetUE() - Eye).Rotation());
+	Walk.Home(Eye, Venues.StageTargetUE(), Seat->bStanding ? 160.f : 120.f);
+	bWalkHome = true;
 
-	for (const FHiddenInstance& H : HiddenAtSeat)
-	{
-		if (H.Ism) H.Ism->UpdateInstanceTransform(H.Index, H.Transform, true, true, true);
-	}
-	HiddenAtSeat.Reset();
-	const FVector Place = S2C::FVenueCatalog::SeatUE(*Seat);
+	RestoreSeatCrowd();
+	HideCrowdAt(S2C::FVenueCatalog::SeatUE(*Seat));
+	SeatBlock = HomeBlock = Block; SeatRow = HomeRow = Row; SeatNum = HomeNum = Num;
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: seat %s row %d seat %d, eye %s, %d instances stepped out"), *Block, Row, Num, *Eye.ToCompactString(), HiddenAtSeat.Num());
+	return true;
+}
+
+void AS2CShowDirector::HideCrowdAt(const FVector& Place)
+{
 	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
 	{
 		TArray<UInstancedStaticMeshComponent*> Isms;
@@ -257,9 +293,55 @@ bool AS2CShowDirector::MoveToSeat(const FString& Block, int32 Row, int32 Num)
 			}
 		}
 	}
-	SeatBlock = Block; SeatRow = Row; SeatNum = Num;
-	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: seat %s row %d seat %d, eye %s, %d instances stepped out"), *Block, Row, Num, *Eye.ToCompactString(), HiddenAtSeat.Num());
-	return true;
+}
+
+int32 AS2CShowDirector::FindSeatNear(const FVector& Feet)
+{
+	if (SeatSpots.IsEmpty())
+	{
+		for (const auto& [Block, Rows] : S2C::FVenueCatalog::Get().Rows)
+			for (const auto& [Row, Seats] : Rows)
+				for (const S2C::FSeat& S : Seats)
+				{
+					if (S.bStanding) continue;
+					const int32 Id = SeatSpots.Add({ S2C::FVenueCatalog::SeatUE(S), Block, Row, S.Num });
+					const FVector& P = SeatSpots[Id].Place;
+					SeatCells.FindOrAdd(FIntPoint(FMath::FloorToInt(P.X / 200.f), FMath::FloorToInt(P.Y / 200.f))).Add(Id);
+				}
+		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %d seats to sit in, %d cells"), SeatSpots.Num(), SeatCells.Num());
+	}
+	// stands.js seatFinder: within 0.9 m, the feet no lower than 5 cm under the seat's place and no more than 0.5 m over
+	const int32 Cx = FMath::FloorToInt(Feet.X / 200.f), Cy = FMath::FloorToInt(Feet.Y / 200.f);
+	int32 Best = -1;
+	float Bd = 90.f;
+	for (int32 I = -1; I <= 1; ++I)
+		for (int32 J = -1; J <= 1; ++J)
+			if (const TArray<int32>* Cell = SeatCells.Find(FIntPoint(Cx + I, Cy + J)))
+				for (int32 Id : *Cell)
+				{
+					const FVector& P = SeatSpots[Id].Place;
+					if (Feet.Z < P.Z - 5.f || Feet.Z > P.Z + 50.f) continue;
+					const float D = FVector2D(P.X - Feet.X, P.Y - Feet.Y).Size();
+					if (D < Bd) { Bd = D; Best = Id; }
+				}
+	return Best;
+}
+
+void AS2CShowDirector::HandleWalkSeat(int32 Seat, bool bSitting)
+{
+	// App.jsx setActiveSeat: the seat underfoot is the one shown; off the seats, the one the listener came in by
+	if (SeatSpots.IsValidIndex(Seat))
+	{
+		const FSeatSpot& S = SeatSpots[Seat];
+		SeatBlock = S.Block; SeatRow = S.Row; SeatNum = S.Num;
+	}
+	else { SeatBlock = HomeBlock; SeatRow = HomeRow; SeatNum = HomeNum; }
+	if (bSitting && SeatSpots.IsValidIndex(Seat))
+	{
+		RestoreSeatCrowd();
+		HideCrowdAt(SeatSpots[Seat].Place);
+		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: sat down at %s row %d seat %d, %d instances stepped out"), *SeatBlock, SeatRow, SeatNum, HiddenAtSeat.Num());
+	}
 }
 
 void AS2CShowDirector::EndPlay(const EEndPlayReason::Type Reason)
@@ -271,6 +353,7 @@ void AS2CShowDirector::EndPlay(const EEndPlayReason::Type Reason)
 
 void AS2CShowDirector::HandleAudioError(FString Message)
 {
+	PendingLoad.Reset();
 	UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: audio error: %s"), *Message);
 }
 
@@ -278,6 +361,7 @@ void AS2CShowDirector::HandleSongLoaded(FString Path, double DurationSeconds)
 {
 	// Audio's public contract supplies the path; the tags are read from the file here (web metadata.js).
 	// The look is seeded from what the walls show, title|artist (stage.js songLook).
+	PendingLoad.Reset();
 	FS2CTrackMeta Meta;
 	S2C::ReadTrackMeta(Path, Meta);
 	Look = MakeLook(S2C::DisplayTitle(Path, Meta), Meta.Artist);
@@ -321,6 +405,7 @@ void AS2CShowDirector::UpdateScreens(const FString& Path)
 	PaletteKind = Pal.Kind;
 	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: palette %s a #%s b #%s c #%s d #%s"), *Pal.Kind, *Pal.A.ToFColor(true).ToHex(),
 		*Pal.B.ToFColor(true).ToHex(), *Pal.C.ToFColor(true).ToHex(), *Pal.D.ToFColor(true).ToHex());
+	FohScreens.SetCover(Path.IsEmpty() ? nullptr : &Sleeve);
 	if (!Sleeve.IsValid())
 	{
 		UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: no sleeve for the screens (%s)"), *Covers);
@@ -439,7 +524,7 @@ void AS2CShowDirector::FindRig()
 			UMaterialInstanceDynamic* Mid = Face ? Face->CreateDynamicMaterialInstance(0) : nullptr;
 			if (Mid)
 			{
-				UTextureRenderTarget2D* Target = S2C::MakeScreenTarget(this, Aspect);
+				UTextureRenderTarget2D* Target = S2C::MakeScreenTarget(this, Aspect, Aspect >= 2.0f ? 4096 : 2048);
 				Mid->SetTextureParameterValue(TEXT("Art"), Target);
 				ScreenMids.Add(Mid);
 				ScreenTargets.Add(Target);
@@ -453,8 +538,9 @@ void AS2CShowDirector::FindRig()
 	}
 	for (FBeamSet& Set : Beams) BindFixtureParts(Set, FixtureMeshes);
 
-	// blinders and strobes (create_dome_show.py): the wide beams on Show_Flash, the lamp faces in the venue's
+	// blinders and strobes (create_dome_show.py): the wide beams and flares on Show_Flash, the lamp faces in the venue's
 	// instanced meshes (concert-production.js flashUnits), a real light per unit
+	TArray<UInstancedStaticMeshComponent*> FlashFlares;
 	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
 	{
 		if (!It->ActorHasTag(TEXT("S2C.Flash"))) continue;
@@ -462,6 +548,7 @@ void AS2CShowDirector::FindRig()
 		It->GetComponents(Isms);
 		for (UInstancedStaticMeshComponent* Ism : Isms)
 		{
+			if (Ism->ComponentHasTag(TEXT("flare"))) { FlashFlares.Add(Ism); continue; }
 			const bool bBlinder = Ism->ComponentHasTag(TEXT("blinder"));
 			if (!bBlinder && !Ism->ComponentHasTag(TEXT("strobe"))) continue;
 			FFlashBank Bank;
@@ -470,6 +557,13 @@ void AS2CShowDirector::FindRig()
 			Bank.Face = FixtureMeshes.FindRef(bBlinder ? TEXT("I_DG1_47") : TEXT("I_DG1_49"));
 			Bank.Level.SetNumZeroed(Ism->GetInstanceCount());
 			Flashes.Add(Bank);
+		}
+	}
+	for (FFlashBank& Bank : Flashes)
+	{
+		for (UInstancedStaticMeshComponent* F : FlashFlares)
+		{
+			if (F->ComponentHasTag(Bank.bBlinder ? TEXT("blinder") : TEXT("strobe"))) { Bank.Flare = F; break; }
 		}
 	}
 	TArray<USpotLightComponent*> FlashLights;
@@ -490,8 +584,9 @@ void AS2CShowDirector::FindRig()
 				L->SetIntensity(0.f);
 			}
 		}
-		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %s: %d units, face %s, %d lights at %.0f cd"), Bank.bBlinder ? TEXT("blinders") : TEXT("strobes"),
-			Bank.Level.Num(), Bank.Face ? *Bank.Face->GetStaticMesh()->GetName() : TEXT("missing"), Bank.Lights.Num(), Bank.Candela);
+		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %s: %d units, face %s, flare %s, %d lights at %.0f cd"), Bank.bBlinder ? TEXT("blinders") : TEXT("strobes"),
+			Bank.Level.Num(), Bank.Face ? *Bank.Face->GetStaticMesh()->GetName() : TEXT("missing"),
+			Bank.Flare ? TEXT("yes") : TEXT("missing"), Bank.Lights.Num(), Bank.Candela);
 	}
 	MoverLights.Sort([](const USpotLightComponent& L, const USpotLightComponent& R) { return L.GetOwner()->GetName() < R.GetOwner()->GetName(); });
 }
@@ -515,8 +610,65 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 				if (FStrProperty* S = CastField<FStrProperty>(*It)) if (!It->HasAnyPropertyFlags(CPF_ReturnParm)) *S->ContainerPtrToValuePtr<FString>(Mem) = Path;
 		}, [](UFunction*, uint8*) {});
 		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: -S2CPlay %s (%s)"), *Path, bCalled ? TEXT("sent") : TEXT("no audio player"));
+		if (bCalled) PendingLoad = Path;
 	}
 	HandleKeys();
+	// a load the library asked for (a track picked, the next one in the queue)
+	if (const US2CLibrarySubsystem* Library = GetGameInstance() ? GetGameInstance()->GetSubsystem<US2CLibrarySubsystem>() : nullptr)
+	{
+		if (Library->GetLoadSerial() != SeenLoadSerial)
+		{
+			SeenLoadSerial = Library->GetLoadSerial();
+			PendingLoad = Library->GetPlayingPath();
+		}
+	}
+	// walking and looking (walk.js): not while a picker is open
+	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		AActor* Camera = PC->GetViewTarget();
+		if (!Walk.SeatNear)
+		{
+			Walk.SeatNear = [this](const FVector& Feet) { return FindSeatNear(Feet); };
+			Walk.OnSeatChange = [this](int32 Seat, bool bSitting) { HandleWalkSeat(Seat, bSitting); };
+		}
+		if (Camera && !bWalkHome)
+		{
+			Walk.Home(Camera->GetActorLocation(), Camera->GetActorLocation() + Camera->GetActorForwardVector() * 1000.0, 120.f);
+			bWalkHome = true;
+		}
+		Walk.Update(Dt, GetWorld(), PC, Camera, !Hud || S2C::OpenHudPanel(Hud) == S2C::EHudPanel::None);
+		// the FOH desk's fan-light map (foh-screens.js), drawn while the camera is near the desk
+		if (!bFanMapTried && SceneTime > .5) { bFanMapTried = true; FanMap.Init(this); }
+		if (Camera) FanMap.Update(SceneTime, Camera->GetActorLocation());
+		// and its other three monitors (foh-screens.js): the show, the room, the cues
+		if (!bFohTried && SceneTime > .5)
+		{
+			bFohTried = true;
+			if (FohScreens.Init(this)) UpdateScreens(Playback.FilePath);   // (the sleeve, once the monitors exist)
+		}
+		if (Camera)
+		{
+			S2C::FFohState St;
+			St.bPlaying = Playback.bPlaying;
+			St.Title = CurrentTitle;
+			St.Artist = CurrentArtist;
+			if (const US2CLibrarySubsystem* Lib = GetGameInstance() ? GetGameInstance()->GetSubsystem<US2CLibrarySubsystem>() : nullptr)
+				if (Lib->GetQueue().Num() > 1) St.NextSong = Lib->GetQueue()[1].Title;
+			St.Peaks = &MapPeaks;
+			St.Position = Playback.SongTimeSeconds;
+			St.Duration = Playback.DurationSeconds;
+			St.bManual = ManualPart >= 0;
+			St.Part = St.bManual ? ManualPart : Playback.bPlaying ? int32(Part) : -1;
+			St.NextPart = NextPart;
+			St.ToNext = ToNext;
+			St.Beat = Music.Phase;
+			St.HitT = Playback.bPlaying ? SceneTime - HitAt : 1e9;
+			for (const S2C::FVenueInfo& V : S2C::FVenueCatalog::Get().Venues) if (V.Id == TEXT("dome")) St.Venue = &V;
+			St.Pcm = &AnalysisPcm;
+			St.PcmRate = AnalysisRate;
+			FohScreens.Update(SceneTime, Camera->GetActorLocation(), St);
+		}
+	}
 	ReadPlayback(Dt);
 	// a frame computed now is on screen about two frames later (game -> render -> GPU -> present)
 	SmoothedDt += (FMath::Clamp(DeltaSeconds, .002f, .1f) - SmoothedDt) * .1f;
@@ -529,6 +681,27 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 	House += (Target - House) * FMath::Min(1.f, 1.4f * Dt);
 	UpdateFanLights(Dt);
 	for (int32 K = 0; K < 4 && TargetPalette.Num() >= 4; ++K) Palette[K] = FMath::Lerp(Palette[K], TargetPalette[K], FMath::Min(1.f, 2.2f * Dt));
+	// -S2CHitAt=<song seconds>[,...]: trigger manual HIT at those song times (testing/captures)
+	{
+		static TArray<double> HitAtList = []
+		{
+			TArray<double> T;
+			FString S;
+			if (FParse::Value(FCommandLine::Get(), TEXT("S2CHitAt="), S, false))
+			{
+				TArray<FString> Parts;
+				S.ParseIntoArray(Parts, TEXT(","));
+				for (const FString& P : Parts) T.Add(FCString::Atod(*P));
+				T.Sort();
+			}
+			return T;
+		}();
+		if (HitAtList.Num() && Playback.bPlaying && Music.SongTime >= HitAtList[0])
+		{
+			Hit();
+			while (HitAtList.Num() && HitAtList[0] <= Music.SongTime) HitAtList.RemoveAt(0);
+		}
+	}
 	ApplyParameters();
 	DriveBeams(Dt);
 	DriveLights();
@@ -634,8 +807,8 @@ void AS2CShowDirector::HandleKeys()
 		for (int32 I = 0; I < UE_ARRAY_COUNT(Keys); ++I)
 			if (PC->WasInputKeyJustPressed(Keys[I])) CallPart(DeskOrder[I]);
 		if (PC->WasInputKeyJustPressed(EKeys::Tilde)) CallPart(-1);
-		// + (Shift and =, or the keypad's): the chorus's first moment, as LightPanel.jsx's Hit
-		if (PC->WasInputKeyJustPressed(EKeys::Add) || (PC->WasInputKeyJustPressed(EKeys::Equals) && (PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift)))) Hit();
+		// =: the chorus's first moment, as LightPanel.jsx's Hit (the user's key; the web uses +)
+		if (PC->WasInputKeyJustPressed(EKeys::Equals)) Hit();
 	}
 
 	US2CLibrarySubsystem* Library = GetGameInstance() ? GetGameInstance()->GetSubsystem<US2CLibrarySubsystem>() : nullptr;
@@ -675,6 +848,8 @@ void AS2CShowDirector::AnalyseIfNeeded()
 	if (!bReady || Mono.Num() == 0 || Rate <= 0) return;
 	AnalysedPath = Playback.FilePath;
 	bHaveMap = false;
+	AnalysisPcm = Mono;
+	AnalysisRate = Rate;
 
 	// songmap.js analyzeSong, ported in Analysis/ (matches the web on six reference vectors); run off the game
 	// thread as the web runs it in a worker, then installed on the game thread
@@ -701,6 +876,7 @@ void AS2CShowDirector::InstallSongMap(const FS2CSongMap& Map, double Seconds)
 	MapKicks = ToD(Map.Kicks);
 	MapEnergy = Map.Energy;
 	MapBpm = Map.Bpm;
+	MapPeaks = Map.Peaks;
 	MapSections.Reset();
 	for (const FS2CSongSection& S : Map.Sections)
 	{
@@ -726,6 +902,7 @@ void AS2CShowDirector::SampleMusic(float Dt)
 	Music.SongTime = T;
 	PartBar = -1;
 	ToNext = -1;
+	NextPart = -1;
 	bNextChorus = bFinalChorus = false;
 	float EnergyTarget = 0.3f;
 	Music.Kick *= FMath::Exp(-6.f * Dt);
@@ -758,6 +935,7 @@ void AS2CShowDirector::SampleMusic(float Dt)
 			if (MapSections.IsValidIndex(Next))
 			{
 				ToNext = MapSections[Next].Start - T;
+				NextPart = int32(MapSections[Next].Part);
 				bNextChorus = MapSections[Next].Light == ES2CLightSection::Chorus;
 			}
 			Music.SectionProgress = FMath::Clamp((T - Sec->Start) / FMath::Max(0.1, Sec->End - Sec->Start), 0.0, 1.0);
@@ -797,6 +975,7 @@ void AS2CShowDirector::SampleMusic(float Dt)
 		Music.SectionProgress = FMath::Clamp((T - ManualAt) / 16.0, 0.0, 1.0);
 		PartBar = FMath::Max(0, FMath::FloorToInt((Music.Phase - ManualBeat) / 4.0));
 		ToNext = -1;
+		NextPart = -1;
 		bNextChorus = bFinalChorus = false;
 	}
 }
@@ -994,17 +1173,22 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 			L = FMath::Max(S2C::WebRig::FlashTarget(Bank.bBlinder, I, Frame), L * Fade) * Show;
 			if (Bank.Beam)
 			{
-				const float Level = L * (Bank.bBlinder ? 1.3f * .1f : 1.5f * .06f);
+				const float Level = L * (Bank.bBlinder ? 0.65f : 0.85f);
 				const float Data[] = { Colour.R, Colour.G, Colour.B, Level };
 				Bank.Beam->SetCustomData(I, MakeArrayView(Data), false);
 			}
 			if (Bank.Face && I < Bank.Face->GetInstanceCount())
 			{
 				const FLinearColor Glow = Bank.bBlinder
-					? FLinearColor(.05f, .02f, .006f) * (.3f + Show) + Warm * (L * 12.f)
-					: FLinearColor(.02f, .022f, .026f) + Colour * (L * 16.f);
+					? FLinearColor(.05f, .02f, .006f) * (.3f + Show) + FMath::Lerp(Warm, FLinearColor::White, 0.45f * L) * (L * 80.f)
+					: FLinearColor(.02f, .022f, .026f) + FMath::Lerp(Colour, FLinearColor::White, 0.55f * L) * (L * 130.f);
 				const float Data[] = { Glow.R, Glow.G, Glow.B };
 				Bank.Face->SetCustomData(I, MakeArrayView(Data), false);
+			}
+			if (Bank.Flare && I < Bank.Flare->GetInstanceCount())
+			{
+				const float Data[] = { Colour.R, Colour.G, Colour.B, L * (Bank.bBlinder ? 1.15f : 1.35f) };
+				Bank.Flare->SetCustomData(I, MakeArrayView(Data), false);
 			}
 			if (Bank.Lights.IsValidIndex(I) && Bank.Lights[I])
 			{
@@ -1014,6 +1198,7 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 		}
 		if (Bank.Beam) Bank.Beam->MarkRenderInstancesDirty();
 		if (Bank.Face) Bank.Face->MarkRenderInstancesDirty();
+		if (Bank.Flare) Bank.Flare->MarkRenderInstancesDirty();
 	}
 }
 

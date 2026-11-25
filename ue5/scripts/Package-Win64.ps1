@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
@@ -37,7 +37,8 @@ function Invoke-Uat {
     param([string[]] $Arguments, [string] $LogName)
 
     $logPath = Join-Path $logDir $LogName
-    & $runUat @Arguments 2>&1 | Tee-Object -FilePath $logPath
+    # -WaitForUATMutex: another worktree's package (one AutomationTool per machine) is waited for, not failed on
+    & $runUat -WaitForUATMutex @Arguments 2>&1 | Tee-Object -FilePath $logPath
     if ($LASTEXITCODE -ne 0) {
         throw "RunUAT $($Arguments[0]) exited with $LASTEXITCODE. Log: $logPath"
     }

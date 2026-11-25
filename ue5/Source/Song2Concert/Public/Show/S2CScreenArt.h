@@ -35,8 +35,8 @@ namespace S2C
 		const UFont* Mono = nullptr;   // label, artist (web: JetBrains Mono)
 	};
 
-	SONG2CONCERT_API bool DecodeSleeve(const TArray<uint8>& Encoded, FSleeve& Out, int32 MaxSize = 1024);
-	SONG2CONCERT_API bool LoadSleeveFile(const FString& Path, FSleeve& Out, int32 MaxSize = 1024);
+	SONG2CONCERT_API bool DecodeSleeve(const TArray<uint8>& Encoded, FSleeve& Out, int32 MaxSize = 2048);
+	SONG2CONCERT_API bool LoadSleeveFile(const FString& Path, FSleeve& Out, int32 MaxSize = 2048);
 
 	SONG2CONCERT_API UTextureRenderTarget2D* MakeScreenTarget(UObject* Outer, float Aspect, int32 Width = 2048);
 	/** Draws the wall's content (screenContent) into Target. False when it could not draw (no Slate, no target). */

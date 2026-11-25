@@ -9,6 +9,13 @@
 #include "Rendering/DrawElements.h"
 
 #include "App/S2CLibrary.h"
+#include "Async/Async.h"
+#include "Brushes/SlateDynamicImageBrush.h"
+#include "IImageWrapperModule.h"
+#include "Modules/ModuleManager.h"
+#include "Show/S2CScreenArt.h"
+#include "Show/S2CTrackMeta.h"
+#include "Widgets/Images/SImage.h"
 #include "App/S2CVenues.h"
 #include "Audio/S2CAudioSubsystem.h"
 #include "Engine/Engine.h"
@@ -183,6 +190,7 @@ public:
 		}
 		const S2C::FVenueCatalog& V = S2C::FVenueCatalog::Get();
 		for (int32 I = 0; I < V.Venues.Num(); ++I) if (V.Venues[I].Id == TEXT("dome")) SelVenue = CurVenue = I;
+		FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));   // album art decodes off the game thread
 		ChildSlot
 		[
 			SNew(SOverlay)
@@ -232,6 +240,52 @@ private:
 	FS2CPlaybackState State() const { US2CAudioSubsystem* A = Audio(); return A ? A->GetPlaybackState() : FS2CPlaybackState(); }
 	bool HasAudio() const { return !State().FilePath.IsEmpty(); }
 	bool Playing() const { return Director.IsValid() && Director->IsPlaying(); }
+	bool Loading() const { return Director.IsValid() && Director->IsLoading(); }
+	bool AtFoh() const { return Director.IsValid() && Director->SeatBlock == TEXT("FOH"); }
+
+	// ------------------------------------------------------------------------------------------ album art
+	// FilePicker's PickerArt: the sleeve in a 36 px cell, read from the file's tags off the game thread, one per album
+	TMap<FString, TSharedPtr<FSlateDynamicImageBrush>> Art;
+	TSet<FString> ArtPending;
+	static FString AlbumKey(const FS2CLibraryTrack& Track) { return Track.Artist + TEXT("|") + Track.Album; }
+	const FSlateBrush* ArtFor(const FS2CLibraryTrack& Track)
+	{
+		if (Track.Path.IsEmpty()) return nullptr;
+		const FString Key = AlbumKey(Track);
+		if (const TSharedPtr<FSlateDynamicImageBrush>* Found = Art.Find(Key)) return Found->Get();
+		if (ArtPending.Contains(Key)) return nullptr;
+		ArtPending.Add(Key);
+		const TWeakPtr<SS2CHud> Weak = StaticCastSharedRef<SS2CHud>(AsShared());
+		Async(EAsyncExecution::ThreadPool, [Weak, Key, Path = Track.Path]
+		{
+			FS2CTrackMeta Meta;
+			S2C::ReadTrackMeta(Path, Meta);
+			S2C::FSleeve Sleeve;
+			TArray<uint8> Bgra;
+			if (Meta.Picture.Num() && S2C::DecodeSleeve(Meta.Picture, Sleeve, 72) && Sleeve.IsValid())
+			{
+				Bgra.SetNumUninitialized(Sleeve.Pixels.Num() * 4);
+				for (int32 I = 0; I < Sleeve.Pixels.Num(); ++I)
+				{
+					const FColor& C = Sleeve.Pixels[I];
+					Bgra[I * 4] = C.B; Bgra[I * 4 + 1] = C.G; Bgra[I * 4 + 2] = C.R; Bgra[I * 4 + 3] = 255;
+				}
+			}
+			const int32 Size = Sleeve.Size;
+			AsyncTask(ENamedThreads::GameThread, [Weak, Key, Bgra = MoveTemp(Bgra), Size]
+			{
+				const TSharedPtr<SS2CHud> Self = Weak.Pin();
+				if (!Self) return;
+				TSharedPtr<FSlateDynamicImageBrush> Brush;
+				if (Bgra.Num() && Size > 0)
+					Brush = FSlateDynamicImageBrush::CreateWithImageData(FName(*FString::Printf(TEXT("S2CArt_%08x"), GetTypeHash(Key))), FVector2D(Size, Size), Bgra);
+				Self->Art.Add(Key, Brush);
+				Self->ArtPending.Remove(Key);
+				Self->RebuildQueue();
+			});
+		});
+		return nullptr;
+	}
 
 	FText TitleText() const
 	{
@@ -337,7 +391,7 @@ private:
 							+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
 							[ Line(MakeAttributeLambda([this] { return Director.IsValid() ? FText::FromString(Director->SeatBlock) : FText::GetEmpty(); }), Mono(11, 150), Accent) ]
 							+ SHorizontalBox::Slot().AutoWidth()
-							[ Line(MakeAttributeLambda([this] { return Director.IsValid() ? FText::FromString(FString::Printf(TEXT("ROW %d · SEAT %d"), Director->SeatRow, Director->SeatNum)) : FText::GetEmpty(); }),
+							[ Line(MakeAttributeLambda([this] { return !Director.IsValid() ? FText::GetEmpty() : AtFoh() ? T(TEXT("ARENA")) : FText::FromString(FString::Printf(TEXT("ROW %d · SEAT %d"), Director->SeatRow, Director->SeatNum)); }),
 								Mono(11, 150), Pick(H, FLinearColor::White, S2CUi::N300())) ]
 						];
 				})
@@ -362,8 +416,9 @@ private:
 				[ SNew(SBox).Visibility(Has(&AS2CShowDirector::CurrentArtist))
 					[ Line(MakeAttributeLambda([this] { return Director.IsValid() ? FText::FromString(Director->CurrentArtist) : FText::GetEmpty(); }), Mono(11, 0), Faint, 1.5f, ETextJustify::Right, true) ] ]
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 6, 0, 0)
-				[ SNew(SBox).Visibility_Lambda([this] { return Director.IsValid() && !Director->CurrentTitle.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
-					[ Line(T(TEXT("PRESS O OR FILE TO CHOOSE MUSIC")), Mono(12), S2CUi::N500(), 1.5f, ETextJustify::Right, true) ] ]
+				[ SNew(SBox).Visibility_Lambda([this] { return Loading() || !Director.IsValid() || Director->CurrentTitle.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed; })
+					[ Line(MakeAttributeLambda([this] { return T(Loading() ? TEXT("LOADING…") : TEXT("PRESS O OR FILE TO CHOOSE MUSIC")); }), Mono(12),
+						MakeAttributeLambda([this] { return FSlateColor(Loading() ? Accent : S2CUi::N500()); }), 1.5f, ETextJustify::Right, true) ] ]
 			];
 	}
 
@@ -425,7 +480,16 @@ private:
 									return SNew(SBorder).Padding(0).HAlign(HAlign_Center).VAlign(VAlign_Center)
 										.BorderImage_Lambda([H] { const FLinearColor C = H.Get() ? S2CUi::N200() : FLinearColor::White; return Outline(C, C, 24); })
 										// text-lg: 18 px on a 28 px line
-										[ Line(MakeAttributeLambda([this] { return T(State().bPlaying ? TEXT("⏸") : TEXT("▶")); }), MonoPx(18, 2.6f), FLinearColor::Black, 28.f / 18.f) ];
+										[
+											// while a file decodes, PlayFace's spinning ring (42 % of the button)
+											SNew(SOverlay)
+											+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
+											[ SNew(SBox).Visibility_Lambda([this] { return Loading() ? EVisibility::Collapsed : EVisibility::Visible; })
+												[ Line(MakeAttributeLambda([this] { return T(State().bPlaying ? TEXT("⏸") : TEXT("▶")); }), MonoPx(18, 2.6f), FLinearColor::Black, 28.f / 18.f) ] ]
+											+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
+											[ SNew(SS2CMark).Kind(SS2CMark::EKind::Spinner).Size(20).Color(FLinearColor::Black)
+												.Visibility_Lambda([this] { return Loading() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; }) ]
+										];
 								})
 							]
 						]
@@ -820,7 +884,14 @@ private:
 					[ SNew(SBox).WidthOverride(16).HAlign(HAlign_Center)
 						[ Line(T(bNow ? TEXT("") : TEXT("⋮⋮")), S2CUi::Tight(16), Faint) ] ]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 12, 0)
-					[ SNew(SBox).WidthOverride(36).HeightOverride(36)[ SNew(SBorder).Padding(0).BorderImage(Fill(White(.1f))) ] ]
+					[
+						SNew(SBox).WidthOverride(36).HeightOverride(36)
+						[
+							SNew(SOverlay)
+							+ SOverlay::Slot()[ SNew(SBorder).Padding(0).BorderImage(Fill(White(.1f))) ]
+							+ SOverlay::Slot()[ SNew(SImage).Image(ArtFor(Track)).Visibility(ArtFor(Track) ? EVisibility::HitTestInvisible : EVisibility::Collapsed) ]
+						]
+					]
 					+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
 					[
 						SNew(SVerticalBox)
@@ -878,7 +949,7 @@ private:
 	TSharedRef<SWidget> LightingPanel()
 	{
 		static const int32 DeskOrder[] = {0, 1, 2, 3, 4, 10, 5, 6, 7, 8, 9};
-		static const TCHAR* DeskKeys[] = {TEXT("1"), TEXT("2"), TEXT("3"), TEXT("4"), TEXT("5"), TEXT("6"), TEXT("7"), TEXT("8"), TEXT("9"), TEXT("0"), TEXT("-"), TEXT("+")};
+		static const TCHAR* DeskKeys[] = {TEXT("1"), TEXT("2"), TEXT("3"), TEXT("4"), TEXT("5"), TEXT("6"), TEXT("7"), TEXT("8"), TEXT("9"), TEXT("0"), TEXT("-"), TEXT("=")};
 		auto Enabled = MakeAttributeSP(this, &SS2CHud::Playing);
 		const FSlateFontInfo Btn = Mono(10, 180);   // py-1.5 text-[10px] tracking-[0.18em] uppercase border
 		TSharedRef<SGridPanel> Grid = SNew(SGridPanel).FillColumn(0, 1).FillColumn(1, 1).FillColumn(2, 1).FillColumn(3, 1);
@@ -1183,6 +1254,7 @@ private:
 			// Modals.jsx DOME_TIERS: the blocks under their floor's <optgroup>
 			static const TCHAR* Tiers[][2] = { { TEXT("A"), TEXT("1F INFIELD LOWER (A)") }, { TEXT("B"), TEXT("1F INFIELD UPPER (B)") }, { TEXT("F"), TEXT("1F OUTFIELD (F)") },
 				{ TEXT("G"), TEXT("1F EXCITE SEATS (G)") }, { TEXT("C"), TEXT("BALCONY (C)") }, { TEXT("S"), TEXT("SUITES (S)") }, { TEXT("D"), TEXT("2F LOWER (D)") }, { TEXT("E"), TEXT("2F UPPER (E)") } };
+			BlockOptions.Add(MakeShared<FOption>(FOption{ TEXT("FOH"), 0 }));   // <option value="FOH">FOH (ARENA)</option>
 			TSet<FString> Placed;
 			for (const auto& Tier : Tiers)
 			{
@@ -1204,6 +1276,7 @@ private:
 
 	bool SameSeat() const
 	{
+		if (SelBlock && SelBlock->Text == TEXT("FOH")) return AtFoh();
 		return Director.IsValid() && SelBlock && SelRow && SelSeat && SelBlock->Text == Director->SeatBlock && SelRow->Value == Director->SeatRow && SelSeat->Value == Director->SeatNum;
 	}
 
@@ -1217,7 +1290,9 @@ private:
 				.OnGenerateWidget_Lambda([](TSharedPtr<FOption> O) -> TSharedRef<SWidget>
 				{
 					if (O && O->Value < 0) return SNew(SBox).Padding(FMargin(0, 4, 0, 0))[ Line(FText::FromString(O->Text), MonoPx(12, 0, 500), S2CUi::N400()) ];
-					return SNew(SBox).Padding(FMargin(O && IsGroupedOption(O) ? 12 : 0, 0, 0, 0))[ Line(FText::FromString(O ? O->Text : FString()), Mono(12, 0), FLinearColor::White) ];
+					const bool bFoh = O && O->Text == TEXT("FOH");
+					return SNew(SBox).Padding(FMargin(!bFoh && IsGroupedOption(O) ? 12 : 0, 0, 0, 0))
+						[ Line(FText::FromString(bFoh ? FString(TEXT("FOH (ARENA)")) : O ? O->Text : FString()), Mono(12, 0), FLinearColor::White) ];
 				})
 				.OnSelectionChanged_Lambda([Selected, OnPick, OutPtr](TSharedPtr<FOption> O, ESelectInfo::Type How)
 				{
@@ -1230,7 +1305,7 @@ private:
 					SNew(SHorizontalBox)
 					// Chrome's own select padding puts the value 4 px further in and the arrow 4 px from the border
 					+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center).Padding(4, 0, 0, 0)
-					[ Line(MakeAttributeLambda([Selected] { return FText::FromString(*Selected ? (*Selected)->Text : FString(TEXT("—"))); }), Mono(12, 0), FLinearColor::White) ]
+					[ Line(MakeAttributeLambda([Selected] { return FText::FromString(!*Selected ? FString(TEXT("—")) : (*Selected)->Text == TEXT("FOH") ? FString(TEXT("FOH (ARENA)")) : (*Selected)->Text); }), Mono(12, 0), FLinearColor::White) ]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, -4, 0)[ SNew(SS2CMark).Kind(SS2CMark::EKind::Chevron).Size(12).Color(FLinearColor::White) ]
 				]
 			];
@@ -1423,7 +1498,8 @@ private:
 								SNew(SHorizontalBox)
 								+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[ Line(T(TEXT("SEAT · BLOCK / ROW / NO.")), Mono(9, 200), Dim) ]
 								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-								[ Line(MakeAttributeLambda([this] { return FText::FromString(SelBlock && SelRow && SelSeat ? FString::Printf(TEXT("%s · ROW %d · SEAT %d"), *SelBlock->Text, SelRow->Value, SelSeat->Value) : FString()); }), Mono(11, 0), Accent) ]
+								[ Line(MakeAttributeLambda([this] { return FText::FromString(SelBlock && SelRow && SelSeat ? FString::Printf(TEXT("%s · ROW %d · SEAT %d"), *SelBlock->Text, SelRow->Value, SelSeat->Value)
+									: SelBlock && SelBlock->Text == TEXT("FOH") ? FString(TEXT("FOH · ARENA")) : FString()); }), Mono(11, 0), Accent) ]
 							]
 							+ SVerticalBox::Slot().AutoHeight()
 							[
@@ -1433,10 +1509,14 @@ private:
 								  + SVerticalBox::Slot().AutoHeight()[ Combo(BlockCombo, &BlockOptions, &SelBlock, [this] { MapFloor = FMath::Max(0, SS2CDomeMap::FloorOf(SelBlock->Text)); FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1); }) ] ]
 								+ SHorizontalBox::Slot().FillWidth(1).Padding(0, 0, 8, 0)
 								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(T(TEXT("ROW")), Mono(9, 200), S2CUi::N500()) ]
-								  + SVerticalBox::Slot().AutoHeight()[ Combo(RowCombo, &RowOptions, &SelRow, [this] { FillSeats(SelSeat ? SelSeat->Value : 1); }) ] ]
+								  + SVerticalBox::Slot().AutoHeight()
+								  [ SNew(SBorder).Padding(0).BorderImage(Fill(FLinearColor::Transparent)).ColorAndOpacity_Lambda([this] { return FLinearColor(1, 1, 1, RowOptions.IsEmpty() ? .4f : 1.f); })   // disabled:opacity-40
+									[ Combo(RowCombo, &RowOptions, &SelRow, [this] { FillSeats(SelSeat ? SelSeat->Value : 1); }) ] ] ]
 								+ SHorizontalBox::Slot().FillWidth(1)
 								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(T(TEXT("SEAT")), Mono(9, 200), S2CUi::N500()) ]
-								  + SVerticalBox::Slot().AutoHeight()[ Combo(SeatCombo, &SeatOptions, &SelSeat, [] {}) ] ]
+								  + SVerticalBox::Slot().AutoHeight()
+								  [ SNew(SBorder).Padding(0).BorderImage(Fill(FLinearColor::Transparent)).ColorAndOpacity_Lambda([this] { return FLinearColor(1, 1, 1, SeatOptions.IsEmpty() ? .4f : 1.f); })
+									[ Combo(SeatCombo, &SeatOptions, &SelSeat, [] {}) ] ] ]
 							]
 						]
 					]
@@ -1457,7 +1537,8 @@ private:
 					[
 						Hoverable(Bare(), FMargin(0), [this]
 						{
-							if (Director.IsValid() && SelBlock && SelRow && SelSeat && !SameSeat()) Director->MoveToSeat(SelBlock->Text, SelRow->Value, SelSeat->Value);
+							if (Director.IsValid() && SelBlock && SelBlock->Text == TEXT("FOH")) { if (!SameSeat()) Director->MoveToFoh(); }
+							else if (Director.IsValid() && SelBlock && SelRow && SelSeat && !SameSeat()) Director->MoveToSeat(SelBlock->Text, SelRow->Value, SelSeat->Value);
 							Open = EHudPanel::None;
 						}, [this, Avail](TAttribute<bool> H) -> TSharedRef<SWidget>
 						{
@@ -1483,8 +1564,9 @@ private:
 		// the keys, as the UE app reads them (S2CShowDirector HandleKeys)
 		const TCHAR* Keys[][2] = {
 			{ TEXT("SPACE"), TEXT("play / pause") }, { TEXT("← →"), TEXT("5 s back / forward") }, { TEXT("O"), TEXT("open the music library") },
-			{ TEXT("V"), TEXT("choose a venue") }, { TEXT("N"), TEXT("next track") }, { TEXT("L"), TEXT("light sticks / phone lights") },
-			{ TEXT("1 – 9 · 0 · -"), TEXT("call a part of the song") }, { TEXT("+"), TEXT("hit: blinders, strobes, the heads in white") },
+			{ TEXT("V"), TEXT("choose a venue") }, { TEXT("W A S D"), TEXT("walk · drag to look") }, { TEXT("SHIFT"), TEXT("run") },
+			{ TEXT("N"), TEXT("next track") }, { TEXT("L"), TEXT("light sticks / phone lights") },
+			{ TEXT("1 – 9 · 0 · -"), TEXT("call a part of the song") }, { TEXT("="), TEXT("hit: blinders, strobes, the heads in white") },
 			{ TEXT("`"), TEXT("hand the lights back to the song") } };
 		const FSlateFontInfo KeyFont = MonoPx(11.5f, 0);
 		TSharedRef<SGridPanel> Grid = SNew(SGridPanel).FillColumn(1, 1);

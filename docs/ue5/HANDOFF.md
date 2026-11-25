@@ -680,3 +680,34 @@ intensity = lum × uBright(1.85) × 0.82 × (0.9 + 0.2·glow) × (1 − 0.45·ho
 | E. QHD 60fps 렌더링 설정 | GPT 6.2 Sol | `docs/ue5/render/QHD60_PROPOSAL_GPT62SOL.md` | 제안한 콘솔 변수 10개가 설치된 5.8.4에 모두 있다(`BaseScalability.ini` 줄 번호 기록). GPU 예산표와 DLSS는 미측정이다. 장면과 조명이 들어간 뒤 측정하며 하나씩 적용한다 |
 
 추가로 사용할 수 있는 선택지는 **6.2 Sol, Gemini 4 Carbon, Gemini 4 Argon, Antigravity**다. Claude Code가 진행 상황을 보고 작업별 배정을 결정한다. 도움이 필요하면 사용자에게 사용할 모델 또는 도구와 선택 이유, 그대로 복사해 실행할 프롬프트, 제공할 파일·로그·스크린샷 등 입력, 돌려받을 결과 형식을 한 번에 구체적으로 요청한다. 사용자는 해당 환경에서 실행한 결과를 Claude Code에 전달한다. Claude Code는 결과를 기준 SHA의 코드와 자체 실행 로그에 대조한 뒤 반영 여부를 결정한다.
+
+### 3차: 조작·UI·FOH 모니터와 Antigravity 시각 품질 병합 (2026-11-25 00:00–01:00)
+
+분업 프롬프트는 `docs/ue5/PARALLEL-PROMPTS-3.md`, Antigravity 보고는 `docs/ue5/VISUALS-ANTIGRAVITY.md`에 있다. 두 워크트리는 동시에 패키징할 수 없다(UAT는 머신당 하나). `Package-Win64.ps1`은 이제 `-WaitForUATMutex`로 기다린다.
+
+**Claude Code 작업과 패키지 실측**
+
+| 항목 | 구현 | 확인 |
+| --- | --- | --- |
+| WASD+Shift, 드래그 시점 | `Show/S2CWalk.*`가 walk.js를 이식했다. 바닥·벽은 라인 트레이스로 찾고, 군중·좌석 ISM(인스턴스 > 64)은 제외한다. 바닥이 없으면 눈높이를 고정하고 걷는다. | 좌석 아래 바닥 Z 204.8 cm를 찾았고 크라우드 컴포넌트 57개를 제외했다. 300 px 드래그가 약 70°(웹 lookRate)였다. |
+| 실행 순서 앨범아트 | HUD `ArtFor`가 태그 그림을 스레드 풀에서 72 px로 디코드하고 앨범마다 캐시한다. | 커버 있는 Sessions 2곡이 표시됐다. |
+| 곡 로딩 UI | 디렉터 `IsLoading()`(라이브러리 `GetLoadSerial`, `-S2CPlay`). 재생 버튼에 PlayFace 링, PLAYING 칸에 LOADING…을 띄운다. | N으로 다음 곡을 불렀을 때 링이 나타났다가 ⏸로 돌아왔다. |
+| 백그라운드 재생 | `FApp::SetUnfocusedVolumeMultiplier(1)`(엔진 기본은 비포커스 음소거) | WASAPI 루프백 RMS가 최소화 전후 0.12–0.15, 최소화 중 0.12–0.13이었다. |
+| FOH 좌석 | `MoveToFoh()`(dome.js eye (0, 2.6, 122)). 블록 셀렉트에 FOH (ARENA)를 넣었고, `-S2CSeat=FOH-0-0`로도 갈 수 있다. | 시점과 베뉴 창(FOH · ARENA, ROW/SEAT 비활성)을 확인했다. |
+| FOH 팬라이트 맵 | `Show/S2CFanMap.*`: 스틱 액터만 보는 원거리 좁은 화각 캡처(스틱 재질이 원근 투영으로 px 크기를 잡기 때문)와 무대 외곽선을 그려 `I_foh_28`의 `Fan_map_display` 슬롯에 LED 재질로 올린다. 데스크 28 m 안에서 10 Hz로 그린다. | `-S2CScreenDump`의 `fanmap.png`에서 무대가 위쪽이었고 플로어 블록·스탠드 스틱을 확인했다. |
+| HIT 키 | `=`(사용자 지정, 웹은 +) | 무대 평균 밝기가 46 → 91(120 ms 뒤) → 47로 바뀌었다. |
+
+**Antigravity 결과 병합.** 무대 런웨이 키 조명 각도 축소, 블라인더·스트로브 빔 방향 교정과 플레어, 블룸 0.38, 무대 막과 LED 바와 장비 재질 교체, 메인 스크린 RT 4096이 들어갔다. 지직거림은 무대 기물 >0.02 픽셀이 1.46 %에서 0.22 %로 줄었다. Antigravity만 바꾼 파일은 그대로 복사했다. 두 쪽이 다 고친 `S2CShowDirector.*`는 줄끝을 맞춘 뒤 3방향 병합했고 충돌은 없었다. 병합 패키지는 `20261125-004920-783-25624`, 자동화는 7/7이다. A25 6열 4번에서 코러스 진입과 본편이 웹처럼 흰 빛으로 가득 찬다. 블라인더 램프 4개가 터지는 모습이 새로 보인다.
+
+**FOH 모니터 세 개와 앉기 (2026-11-25 19:00–19:50).**
+
+- `Show/S2CFohScreens.*`는 foh-screens.js의 drawShow, drawRoom, drawLight를 캔버스 렌더 타깃에 그대로 옮겼다. 슬롯 이름 `Audio_channel_display`, `Audio_routing_display`, `Cue_stack_monitor`에 LED 재질(Bright 0.82)을 올린다.
+  - SHOW: 베뉴, ON AIR, 슬리브, 제목, 곡 맵 파형과 플레이헤드, 시간, 다음 곡.
+  - ROOM: 30밴드 RTA와 방 수치 8개. RTA는 재생 위치의 디코드 PCM으로 계산한다. WebAudio AnalyserNode와 같이 1024점 Blackman, smoothing 0.8, −100…−30 dB이고, 분석 PCM이 22.05 kHz라 11 kHz 위는 낮게 나온다.
+  - CUES: 12큐와 키(HIT은 =), 현재·다음 큐, 남은 시간, 비트.
+  - 4/20/10 Hz로 그리고 28 m 안에서만 그린다. 캔버스 텍스트는 UFont가 있어야 그려지므로(`HasValidText`) 웹 글꼴 컴포지트를 런타임 UFont로 감쌌다. `-S2CScreenDump`가 `foh-show/room/light.png`를 남긴다.
+- 앉기: walk.js와 같다. 걷다가 3초 멈췄을 때 0.9 m 안에 좌석이 있고, 그 좌석 위치보다 5 cm 아래에서 50 m 위 사이에 서 있으면 앉는다(눈 1.2 m). 좌석은 stands.js seatFinder처럼 2 m 칸 격자로 찾는다(41,896석, 4,044칸). 걷는 동안 좌석 표시가 바뀌고, 좌석 밖에서는 들어온 좌석(home)으로 돌아간다. 앉으면 그 자리의 관객과 응원봉이 비켜난다.
+  - 패키지 확인: A25 6-4에서 D를 0.7 s 누르니 6-1로 바뀌었고 "sat down at A25 row 6 seat 1"(4 인스턴스)이 기록됐다. 무대 화면 세로 위치가 505 → 520(서기) → 507(앉기)로 바뀌었다.
+- 최종 패키지 `20261125-194413-719-19404`, 자동화 7/7.
+
+**남은 것.** 코러스 진입 때 지붕에 무버 스폿 원형 풀 하나가 남아 있다.

@@ -23,9 +23,18 @@ import time
 import unreal
 
 REPO = os.path.abspath(os.path.join(unreal.Paths.project_dir(), ".."))
-VENUE_JSON = os.path.join(REPO, ".ue5-local", "export", "dome", "venue.json")
-CROWD_JSON = os.path.join(REPO, ".ue5-local", "export", "crowd", "crowd.json")
-FANLIGHT_JSON = os.path.join(REPO, ".ue5-local", "export", "crowd", "fanlights.json")
+
+
+def _local_export(*parts):
+    p = os.path.join(REPO, ".ue5-local", "export", *parts)
+    if os.path.isfile(p):
+        return p
+    return os.path.join(os.path.dirname(REPO), "ue5-first-session", ".ue5-local", "export", *parts)
+
+
+VENUE_JSON = _local_export("dome", "venue.json")
+CROWD_JSON = _local_export("crowd", "crowd.json")
+FANLIGHT_JSON = _local_export("crowd", "fanlights.json")
 MAP_PATH = "/Game/Maps/TokyoDomeGeneral"
 SHOW_DIR = "/Game/Porting/Show"
 MPC_PATH = SHOW_DIR + "/MPC_S2CShow"
@@ -44,10 +53,10 @@ FIXTURES = {
 }
 
 
-# lamp-face prototype: (kind, half angle rad, beam length m, real light candela at full)  (show.js flashUnits)
+# lamp-face prototype: (kind, half angle rad, beam length m, real light candela at full, aperture m, flare cm)  (show.js flashUnits)
 FLASH = {
-    "I_DG1_47": ("blinder", 0.42, 40.0, 60000.0),
-    "I_DG1_49": ("strobe", 0.60, 24.0, 45000.0),
+    "I_DG1_47": ("blinder", 0.36, 32.0, 90000.0, 0.35, 220.0),
+    "I_DG1_49": ("strobe", 0.48, 22.0, 75000.0, 0.30, 190.0),
 }
 
 
@@ -341,6 +350,67 @@ def flash_face_material():
     return mat
 
 
+def flash_flare_material():
+    """Camera-facing additive glare & star-streak flare at each blinder/strobe unit (Before DOF)."""
+    mat = new_material("M_S2C_FlashFlare")
+    _set(mat, {"blend_mode": unreal.BlendMode.BLEND_ADDITIVE, "shading_model": unreal.MaterialShadingModel.MSM_UNLIT,
+               "two_sided": True, "used_with_instanced_static_meshes": True,
+               "max_world_position_offset_displacement": 1500.0,
+               "translucency_pass": unreal.MaterialTranslucencyPass.MTP_BEFORE_DOF})
+
+    def ex(cls, x, y, **props):
+        return _set(MEL.create_material_expression(mat, cls, x, y), props)
+
+    uv = ex(unreal.MaterialExpressionTextureCoordinate, -1100, -320)
+    centre = ex(unreal.MaterialExpressionTransformPosition, -1100, -210,
+                transform_source_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_INSTANCE,
+                transform_type=unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_WORLD)
+    link(ex(unreal.MaterialExpressionConstant3Vector, -1350, -210), "", centre, "")
+    original = ex(unreal.MaterialExpressionWorldPosition, -1100, -480)
+    cam = ex(unreal.MaterialExpressionCameraPositionWS, -1100, -400)
+    col = ex(unreal.MaterialExpressionPerInstanceCustomData3Vector, -1100, 0, data_index=0)
+    lvl = ex(unreal.MaterialExpressionPerInstanceCustomData, -1100, 100, data_index=3)
+    base_size = ex(unreal.MaterialExpressionPerInstanceCustomData, -1100, 200, data_index=4)
+
+    wpo_in = {"Centre": centre, "Cam": cam, "Original": original, "UV": uv, "Lvl": lvl, "BaseSizeCm": base_size}
+    wpo_code = """
+float3 toCam = Cam - Centre;
+float dist = max(length(toCam), 1.0);
+float active = step(0.001, Lvl);
+float size = min(1400.0, BaseSizeCm * (0.45 + 0.00032 * dist)) * saturate(Lvl * 1.4) * active;
+float2 p = UV - 0.5;
+float3 billboard = (ResolvedView.ViewRight * p.x + ResolvedView.ViewUp * p.y) * size;
+return (Centre - Original) + (toCam / dist) * 40.0 * active + billboard;
+"""
+    wpo = custom(mat, -650, -260, wpo_code, list(wpo_in), unreal.CustomMaterialOutputType.CMOT_FLOAT3, "FlashFlareWPO")
+    for name, src in wpo_in.items():
+        link(src, "", wpo, name)
+    MEL.connect_material_property(wpo, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+
+    em_in = {"UV": uv, "Col": col, "Lvl": lvl}
+    em_code = """
+if (Lvl <= 0.001) return float3(0.0, 0.0, 0.0);
+float2 p = (UV - 0.5) * 2.0;
+float r = length(p);
+float edge = saturate(1.0 - r);
+float core = exp(-r * r * 36.0);
+float halo = exp(-r * 4.5) * 0.55 * edge;
+float hStreak = exp(-abs(p.y) * 22.0) * exp(-abs(p.x) * 2.4) * 0.65 * edge;
+float vStreak = exp(-abs(p.x) * 28.0) * exp(-abs(p.y) * 4.2) * 0.28 * edge;
+float intensity = core + halo + hStreak + vStreak;
+float3 hotCol = lerp(Col, float3(1.0, 1.0, 1.0), saturate(core * 0.75 + 0.35 * Lvl));
+return hotCol * intensity * Lvl * 18.0;
+"""
+    em = custom(mat, -650, 80, em_code, list(em_in), unreal.CustomMaterialOutputType.CMOT_FLOAT3, "FlashFlareGlow")
+    for name, src in em_in.items():
+        link(src, "", em, name)
+    MEL.connect_material_property(em, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(mat)
+    if not LIB.save_loaded_asset(mat):
+        raise RuntimeError("could not save flash flare material")
+    return mat
+
+
 def _set(obj, props):
     for k, v in props.items():
         obj.set_editor_property(k, v)
@@ -560,32 +630,44 @@ def main():
     # .95) 25 cm in front of its face and a real light at the house; AS2CShowDirector drives all three
     flash = spawn(unreal.StaticMeshActor, unreal.Vector(0, 0, 0), label="Show_Flash", tags=["S2C.Flash"])
     face_mat = flash_face_material()
+    flare_mat = flash_flare_material()
     flash_faces = {}
     for a in actors.get_all_level_actors():
         for c in a.get_components_by_class(unreal.InstancedStaticMeshComponent):
             m = c.get_editor_property("static_mesh")
             if m and m.get_name() in FLASH:
                 flash_faces[m.get_name()] = c
-    for proto, (kind, half, length, candela) in FLASH.items():
+    for proto, (kind, half, length, candela, aperture, flare_cm) in FLASH.items():
         faces = instances[proto]["transforms"]
         comp = add_ism(flash, "Flash_" + kind, cone)
         comp.set_material(0, beam_mat)
         comp.set_num_custom_data_floats(6)
         comp.set_editor_property("cast_shadow", False)
         comp.set_editor_property("component_tags", [unreal.Name(kind)])
+        flare = add_ism(flash, "Flare_" + kind, billboard)
+        flare.set_material(0, flare_mat)
+        flare.set_num_custom_data_floats(5)
+        flare.set_editor_property("cast_shadow", False)
+        flare.set_editor_property("component_tags", [unreal.Name("flare"), unreal.Name(kind)])
         xs = []
+        flare_xs = []
         for i, t in enumerate(faces):
             rot = web_quat(t[3:7])
             fwd = rot.rotate_vector(unreal.Vector(0, 1, 0))   # the face's web +Z (three's lookAt) is UE +Y
             loc = ue(*t[:3]) + fwd * 25.0
-            radius = 1.12 * (0.16 + length * math.tan(half))
-            xs.append(unreal.Transform(location=loc, rotation=rot.rotator(), scale=unreal.Vector(length, radius, radius)))
+            radius = 1.12 * (aperture + length * math.tan(half))
+            xs.append(unreal.Transform(location=loc, rotation=unreal.MathLibrary.make_rot_from_x(fwd),
+                                       scale=unreal.Vector(length, radius, radius)))
+            flare_xs.append(unreal.Transform(location=ue(*t[:3]) + fwd * 35.0))
             spot(loc, loc + fwd * 1000.0, candela, math.degrees(half), "Show_%s_%d" % (kind.capitalize(), i),
-                 ["S2C.FlashLight", kind], radius=7000.0, inner=0.35)
+                 ["S2C.FlashLight", kind], volumetric=0.35, radius=7000.0, inner=0.35)
         comp.add_instances(xs, False, True)
         for i in range(len(xs)):
-            comp.set_custom_data_value(i, 4, 0.16, False)
-            comp.set_custom_data_value(i, 5, 0.95, False)
+            comp.set_custom_data_value(i, 4, aperture, False)
+            comp.set_custom_data_value(i, 5, 0.50, False)
+        flare.add_instances(flare_xs, False, True)
+        for i in range(len(flare_xs)):
+            flare.set_custom_data_value(i, 4, flare_cm, False)
         face = flash_faces.get(proto)
         if face is None:
             raise RuntimeError("no instanced mesh for %s" % proto)
@@ -618,9 +700,11 @@ def main():
     for i, s in enumerate((-1, 1)):
         az = 0.82 * s
         loc = ue(24 * math.sin(az), 25.8, STAGE_Z + 24 * math.cos(az))
-        spot(loc, ue(0, 2.5, STAGE_Z), 0.0, 22.0, "Show_Key_%d" % i, ["S2C.KeyLight"], volumetric=0.16)
+        spot(loc, ue(0, 2.5, STAGE_Z), 0.0, 22.0, "Show_Key_%d" % i, ["S2C.KeyLight"], volumetric=0.16, inner=0.20)
     for i, s in enumerate((-1, 1)):
-        spot(ue(24 * s, 23.5, 106), ue(0, 2.2, 89.6), 0.0, 18.0, "Show_Key_%d" % (i + 2), ["S2C.KeyLight"])
+        # Runway end-stage keys (concert-production.js:646-653): tighten to keep off floor audience beside/beyond deck
+        spot(ue(24 * s, 23.5, 106), ue(0, 1.65, 86.5), 0.0, 8.5, "Show_Key_%d" % (i + 2), ["S2C.KeyLight"],
+             radius=4500.0, inner=0.25)
     # real movers on the spot row: no shadows, two with volumetric scattering into the haze
     spot_item = instances["I_Mesh_139"]["transforms"]
     for i in range(6):
@@ -655,7 +739,8 @@ def main():
     s = ppv.get_editor_property("settings")
     for k, v in (("override_auto_exposure_min_brightness", True), ("auto_exposure_min_brightness", 1.0),
                  ("override_auto_exposure_max_brightness", True), ("auto_exposure_max_brightness", 4.0),
-                 ("override_bloom_intensity", True), ("bloom_intensity", 0.26)):
+                 ("override_bloom_intensity", True), ("bloom_intensity", 0.38),
+                 ("override_bloom_threshold", True), ("bloom_threshold", 1.2)):
         s.set_editor_property(k, v)
     ppv.set_editor_property("settings", s)
 

@@ -70,7 +70,12 @@ public:
 	FSimpleMulticastDelegate OnLibraryChanged;
 	FSimpleMulticastDelegate OnQueueChanged;
 
+	/** The file last sent to the player, and how many loads have been asked for (the HUD's loading ring). */
+	const FString& GetPlayingPath() const { return PlayingPath; }
+	int32 GetLoadSerial() const { return LoadSerial; }
+
 private:
+	int32 LoadSerial = 0;
 	bool Tick(float Dt);
 	void PlayFront();
 	void Save() const;
