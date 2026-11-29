@@ -255,6 +255,7 @@ struct SS2CVenueMap::FMapData
 	TArray<FVector2f> Outer, Field, Masts;
 	TArray<TArray<FVector2f>> Decks, Steps;
 	TArray<FBlock> Blocks;
+	TMap<FString, FTheaterFloor> TheaterFloors;
 	TArray<FString> Floors;
 	TMap<FString, int32> LevelByBlock;
 	FVector2f Min = FVector2f(1e9f), Max = FVector2f(-1e9f);
@@ -312,6 +313,33 @@ TSharedPtr<const SS2CVenueMap::FMapData> SS2CVenueMap::LoadMap(const FString& Ma
 		M->Blocks.Add(MoveTemp(Block));
 	}
 	if (M->Blocks.IsEmpty()) return nullptr;
+	const TSharedPtr<FJsonObject>* TheaterPlans = nullptr;
+	if (O->TryGetObjectField(TEXT("floors"), TheaterPlans))
+	{
+		for (const FString& Name : M->Floors)
+		{
+			const TSharedPtr<FJsonObject>* Plan = nullptr;
+			if (!(*TheaterPlans)->TryGetObjectField(Name, Plan)) continue;
+			const auto& View = (*Plan)->GetArrayField(TEXT("viewBox"));
+			if (View.Num() != 4) continue;
+			FTheaterFloor Theater;
+			Theater.Name = Name;
+			Theater.Min = FVector2f(float(View[0]->AsNumber()), float(View[1]->AsNumber()));
+			Theater.Max = Theater.Min + FVector2f(float(View[2]->AsNumber()), float(View[3]->AsNumber()));
+			Theater.Outline.Pts = Ring((*Plan)->GetArrayField(TEXT("outline")));
+			Theater.Outline.Tris = Triangulate(Theater.Outline.Pts);
+			Theater.Stage.Pts = Ring((*Plan)->GetArrayField(TEXT("stage")));
+			Theater.Stage.Tris = Triangulate(Theater.Stage.Pts);
+			for (const auto& Tile : (*Plan)->GetArrayField(TEXT("tiles")))
+			{
+				const auto Seat = Tile->AsObject();
+				Theater.Seats.Add({FVector2f(float(Seat->GetNumberField(TEXT("x"))), float(Seat->GetNumberField(TEXT("z")))),
+					Seat->GetStringField(TEXT("row")), int32(Seat->GetNumberField(TEXT("num")))});
+			}
+			M->TheaterFloors.Add(Name, MoveTemp(Theater));
+		}
+	}
+
 	M->Min -= FVector2f(3, 3);
 	M->Max += FVector2f(3, 3);
 	Cache.Add(MapKey, M);
@@ -346,27 +374,52 @@ void SS2CVenueMap::Construct(const FArguments& Args)
 {
 	Selected = Args._Selected; Seat = Args._Seat; Floor = Args._Floor; OnPick = Args._OnPick;
 	IsBlockSelectable = Args._IsBlockSelectable;
+	OnPickSeat = Args._OnPickSeat;
 	SetClipping(EWidgetClipping::ClipToBounds);
+}
+
+const SS2CVenueMap::FTheaterFloor* SS2CVenueMap::TheaterFloor() const
+{
+	const int32 Index = Floor.Get();
+	return Map && Map->Floors.IsValidIndex(Index) ? Map->TheaterFloors.Find(Map->Floors[Index]) : nullptr;
+}
+
+const SS2CVenueMap::FSeatTile* SS2CVenueMap::HitSeat(const FTheaterFloor& Plan, const FVector2D& Local, const FVector2D& Size) const
+{
+	if (Size.X <= 16 || Size.Y <= 16) return nullptr;
+	const FVector2D Point = ToData(Local, Size);
+	const FSeatTile* Found = nullptr;
+	double Best = FMath::Square(.32);
+	for (const FSeatTile& Tile : Plan.Seats)
+	{
+		const double Distance = FVector2D::DistSquared(Point, FVector2D(Tile.Position));
+		if (Distance < Best) { Best = Distance; Found = &Tile; }
+	}
+	return Found;
 }
 
 FVector2D SS2CVenueMap::ToLocal(const FVector2f& D, const FVector2D& Size) const
 {
 	const FMapData& M = *Map;
-	const FVector2f Span = M.Max - M.Min;
+	const FTheaterFloor* Theater = TheaterFloor();
+	const FVector2f Min = Theater ? Theater->Min : M.Min;
+	const FVector2f Span = (Theater ? Theater->Max : M.Max) - Min;
 	const double S = FMath::Min((Size.X - 16) / Span.X, (Size.Y - 16) / Span.Y);
 	const FVector2D Off((Size.X - Span.X * S) / 2, (Size.Y - Span.Y * S) / 2);
-	const FVector2D Base = Off + FVector2D(D.X - M.Min.X, D.Y - M.Min.Y) * S;
+	const FVector2D Base = Off + FVector2D(D.X - Min.X, D.Y - Min.Y) * S;
 	return Pan + Base * K;
 }
 
 FVector2D SS2CVenueMap::ToData(const FVector2D& L, const FVector2D& Size) const
 {
 	const FMapData& M = *Map;
-	const FVector2f Span = M.Max - M.Min;
+	const FTheaterFloor* Theater = TheaterFloor();
+	const FVector2f Min = Theater ? Theater->Min : M.Min;
+	const FVector2f Span = (Theater ? Theater->Max : M.Max) - Min;
 	const double S = FMath::Min((Size.X - 16) / Span.X, (Size.Y - 16) / Span.Y);
 	const FVector2D Off((Size.X - Span.X * S) / 2, (Size.Y - Span.Y * S) / 2);
 	const FVector2D Base = (L - Pan) / K;
-	return (Base - Off) / S + FVector2D(M.Min.X, M.Min.Y);
+	return (Base - Off) / S + FVector2D(Min.X, Min.Y);
 }
 
 FString SS2CVenueMap::HitBlock(const FVector2D& L, const FVector2D& Size) const
@@ -413,7 +466,12 @@ FReply SS2CVenueMap::OnMouseMove(const FGeometry& G, const FPointerEvent& E)
 		Pan.Y = FMath::Clamp(Pan.Y, LastSize.Y - LastSize.Y * K, 0.0);
 		return FReply::Handled();
 	}
-	Hover = HitBlock(L, LastSize);
+		if (const FTheaterFloor* Theater = TheaterFloor())
+	{
+		const FSeatTile* Tile = HitSeat(*Theater, L, LastSize);
+		Hover = Tile ? FString::Printf(TEXT("%s · %s · %d"), *Theater->Name, *Tile->Row, Tile->Num) : FString();
+	}
+	else Hover = HitBlock(L, LastSize);
 	return FReply::Unhandled();
 }
 
@@ -423,8 +481,17 @@ FReply SS2CVenueMap::OnMouseButtonUp(const FGeometry& G, const FPointerEvent& E)
 	bDown = false;
 	if (!bMoved)
 	{
-		const FString B = HitBlock(G.AbsoluteToLocal(E.GetScreenSpacePosition()), G.GetLocalSize());
-		if (!B.IsEmpty()) OnPick.ExecuteIfBound(B);
+		const FVector2D L = G.AbsoluteToLocal(E.GetScreenSpacePosition());
+		if (const FTheaterFloor* Theater = TheaterFloor())
+		{
+			if (const FSeatTile* Tile = HitSeat(*Theater, L, G.GetLocalSize()))
+				OnPickSeat.ExecuteIfBound(Theater->Name, Tile->Row, Tile->Num);
+		}
+		else
+		{
+			const FString B = HitBlock(L, G.GetLocalSize());
+			if (!B.IsEmpty()) OnPick.ExecuteIfBound(B);
+		}
 	}
 	return FReply::Handled().ReleaseMouseCapture();
 }
@@ -454,8 +521,9 @@ int32 SS2CVenueMap::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateR
 	if (!Map || Size.X <= 16 || Size.Y <= 16) return Layer;
 	const FMapData& M = *Map;
 	const_cast<SS2CVenueMap*>(this)->LastSize = Size;
-	const FMapData& Span = M;
-	const double S = FMath::Min((Size.X - 16) / (Span.Max.X - Span.Min.X), (Size.Y - 16) / (Span.Max.Y - Span.Min.Y)) * K;   // px per metre
+	const FTheaterFloor* Theater = TheaterFloor();
+	const FVector2f Span = Theater ? Theater->Max - Theater->Min : M.Max - M.Min;
+	const double S = FMath::Min((Size.X - 16) / Span.X, (Size.Y - 16) / Span.Y) * K;   // px per metre
 	auto Local = [&](const TArray<FVector2f>& P) { TArray<FVector2D> L; for (const FVector2f& Q : P) L.Add(ToLocal(Q, Size)); return L; };
 	auto Outline = [&](const TArray<FVector2D>& L, const FLinearColor& C, double W, int32 Lay)
 	{
@@ -469,6 +537,22 @@ int32 SS2CVenueMap::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateR
 		Lines(Out, Lay, G, Pts, C, float(FMath::Max(.5, W * S)));
 	};
 	auto FillRing = [&](const TArray<FVector2f>& P, const FLinearColor& C, int32 Lay) { FillPoly(Out, Lay, G, Local(P), Triangulate(P), C); };
+
+	if (Theater)
+	{
+		FillPoly(Out, Layer, G, Local(Theater->Outline.Pts), Theater->Outline.Tris, Srgb(0x17171C));
+		Outline(Local(Theater->Outline.Pts), Srgb(0x5C5C66), .1, Layer + 1);
+		FillPoly(Out, Layer + 1, G, Local(Theater->Stage.Pts), Theater->Stage.Tris, Srgb(0xFF9745, .85f));
+		const FVector2D SelectedSeat = Seat.Get();
+		for (const FSeatTile& Tile : Theater->Seats)
+		{
+			const bool bSelected = Theater->Name == Selected.Get() && !SelectedSeat.ContainsNaN()
+				&& FVector2D::DistSquared(SelectedSeat, FVector2D(Tile.Position)) < FMath::Square(.03);
+			const FLinearColor Color = bSelected ? Srgb(0xFF9745) : Srgb(0x55555E);
+			Disc(Out, Layer + 2, G, FVector2f(ToLocal(Tile.Position, Size)), float(.19 * S), Color, Color, 0.f);
+		}
+		return Layer + 2;
+	}
 
 	FillRing(M.Outer, Srgb(0x111114), Layer);
 	Outline(Local(M.Outer), Srgb(0x3A3A40), .5, Layer + 1);

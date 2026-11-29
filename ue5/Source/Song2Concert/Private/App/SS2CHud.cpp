@@ -1221,6 +1221,7 @@ private:
 	}
 	bool SelIsCurrent() const { const S2C::FRoom* R = SelRoom(); return R && R->Map == S2C::FVenueCatalog::Current().Map; }
 	const S2C::FVenueCatalog& SelCatalog() const { const S2C::FRoom* R = SelRoom(); return R ? S2C::FVenueCatalog::For(*R) : S2C::FVenueCatalog::Get(); }
+	bool SelIsTheater() const { const auto* Room = SelRoom(); return Room && Room->VenueId == TEXT("theater"); }
 	bool HasVenueMap() const { return VenueMap && VenueMap->HasMap(); }
 
 	/** Another room: pause the song, open that map with the chosen seat (the director there resumes the song). */
@@ -1312,7 +1313,7 @@ private:
 			// Modals.jsx DOME_TIERS: the blocks under their floor's <optgroup>
 			static const TCHAR* Tiers[][2] = { { TEXT("A"), TEXT("1F INFIELD LOWER (A)") }, { TEXT("B"), TEXT("1F INFIELD UPPER (B)") }, { TEXT("F"), TEXT("1F OUTFIELD (F)") },
 				{ TEXT("G"), TEXT("1F EXCITE SEATS (G)") }, { TEXT("C"), TEXT("BALCONY (C)") }, { TEXT("S"), TEXT("SUITES (S)") }, { TEXT("D"), TEXT("2F LOWER (D)") }, { TEXT("E"), TEXT("2F UPPER (E)") } };
-			BlockOptions.Add(MakeShared<FOption>(FOption{ TEXT("FOH"), 0 }));   // <option value="FOH">FOH (ARENA)</option>
+			if (!SelIsTheater()) BlockOptions.Add(MakeShared<FOption>(FOption{ TEXT("FOH"), 0 }));   // <option value="FOH">FOH (ARENA)</option>
 			TSet<FString> Placed;
 			for (const auto& Tier : Tiers)
 			{
@@ -1329,9 +1330,22 @@ private:
 		const FString Block = bHere ? Director->SeatBlock : V.DefaultBlock;
 		SelBlock.Reset();
 		for (const TSharedPtr<FOption>& O : BlockOptions) if (O->Value >= 0 && O->Text == Block) SelBlock = O;
+		if (!SelBlock && !BlockOptions.IsEmpty()) SelBlock = BlockOptions[0];
 		if (BlockCombo) { BlockCombo->RefreshOptions(); BlockCombo->SetSelectedItem(SelBlock); }
 		MapFloor = HasVenueMap() && SelBlock ? FMath::Max(0, VenueMap->FloorOf(SelBlock->Text)) : 0;
 		FillRows(bHere ? Director->SeatRow : V.DefaultRow, bHere ? Director->SeatNum : V.DefaultNum);
+	}
+
+	void PickMapBlock(const FString& Block)
+	{
+		for (const auto& Option : BlockOptions)
+		{
+			if (Option->Value < 0 || Option->Text != Block) continue;
+			SelBlock = Option;
+			if (BlockCombo) BlockCombo->SetSelectedItem(Option);
+			FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1);
+			break;
+		}
 	}
 
 	bool SameSeat() const
@@ -1387,7 +1401,12 @@ private:
 	// DomeBlockMap.jsx: the floor tabs (left-2 top-2, border white/15, bg black/70, 9 px tracking 0.2em; px-2 py-1)
 	TSharedRef<SWidget> FloorButton(const FString& Title, int32 Floor)
 	{
-		return Hoverable(Bare(), FMargin(0), [this, Floor] { MapFloor = Floor; VenueMap->ResetZoom(); }, [this, Title, Floor](TAttribute<bool> H) -> TSharedRef<SWidget>
+		return Hoverable(Bare(), FMargin(0), [this, Title, Floor]
+		{
+			MapFloor = Floor;
+			VenueMap->ResetZoom();
+			if (SelIsTheater()) PickMapBlock(Title);
+		}, [this, Title, Floor](TAttribute<bool> H) -> TSharedRef<SWidget>
 		{
 			return SNew(SBorder).Padding(FMargin(8, 4)).BorderImage(Fill(FLinearColor::Transparent))
 				[ Line(FText::FromString(Title), Mono(9, 200), MakeAttributeLambda([this, Floor, H] { return FSlateColor(Floor == MapFloor ? FLinearColor::White : H.Get() ? Ink : S2CUi::N500()); })) ];
@@ -1502,10 +1521,18 @@ private:
 											return FVector2D(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
 										})
 										.IsBlockSelectable_Lambda([this](const FString& Block) { return SelCatalog().Rows.Contains(Block); })
-										.OnPick_Lambda([this](const FString& Block)
+										.OnPick_Lambda([this](const FString& Block) { PickMapBlock(Block); })
+										.OnPickSeat_Lambda([this](const FString& Block, const FString& Row, int32 Num)
 										{
-											for (const auto& Option : BlockOptions)
-												if (Option->Value >= 0 && Option->Text == Block) { SelBlock = Option; if (BlockCombo) BlockCombo->SetSelectedItem(Option); FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1); break; }
+											PickMapBlock(Block);
+											for (const auto& Option : RowOptions)
+											{
+												if (Option->Text != Row) continue;
+												SelRow = Option;
+												if (RowCombo) RowCombo->SetSelectedItem(Option);
+												FillSeats(Num);
+												break;
+											}
 										}) ]
 									+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(8)
 									[
@@ -1567,7 +1594,7 @@ private:
 							+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
 							[
 								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[ Line(T(TEXT("SEAT · BLOCK / ROW / NO.")), Mono(9, 200), Dim) ]
+								+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[ Line(MakeAttributeLambda([this] { return T(SelIsTheater() ? TEXT("SEAT · FLOOR / ROW / NO.") : TEXT("SEAT · BLOCK / ROW / NO.")); }), Mono(9, 200), Dim) ]
 								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 								[ Line(MakeAttributeLambda([this] { return FText::FromString(SelBlock && SelRow && SelSeat ? FString::Printf(TEXT("%s · ROW %s · SEAT %d"), *SelBlock->Text, *SelRow->Text, SelSeat->Value)
 									: SelBlock && SelBlock->Text == TEXT("FOH") ? FString(TEXT("FOH · ARENA")) : FString()); }), Mono(11, 0), Accent) ]
@@ -1576,7 +1603,7 @@ private:
 							[
 								SNew(SHorizontalBox)
 								+ SHorizontalBox::Slot().FillWidth(1).Padding(0, 0, 8, 0)
-								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(T(TEXT("BLOCK")), Mono(9, 200), S2CUi::N500()) ]
+								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(MakeAttributeLambda([this] { return T(SelIsTheater() ? TEXT("FLOOR") : TEXT("BLOCK")); }), Mono(9, 200), S2CUi::N500()) ]
 								  + SVerticalBox::Slot().AutoHeight()[ Combo(BlockCombo, &BlockOptions, &SelBlock, [this] { if (HasVenueMap()) MapFloor = FMath::Max(0, VenueMap->FloorOf(SelBlock->Text)); FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1); }) ] ]
 								+ SHorizontalBox::Slot().FillWidth(1).Padding(0, 0, 8, 0)
 								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(T(TEXT("ROW")), Mono(9, 200), S2CUi::N500()) ]

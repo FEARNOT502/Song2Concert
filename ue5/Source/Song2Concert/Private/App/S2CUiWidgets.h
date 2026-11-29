@@ -8,6 +8,7 @@
 
 DECLARE_DELEGATE_OneParam(FS2COnFloat, float);
 DECLARE_DELEGATE_OneParam(FS2COnBlock, const FString&);
+DECLARE_DELEGATE_ThreeParams(FS2COnMapSeat, const FString&, const FString&, int32);
 DECLARE_DELEGATE_RetVal_OneParam(bool, FS2CIsBlockSelectable, const FString&);
 
 /** BottomTransport.jsx Slider: a 1 px line (white/15), its fill, a round knob; drag anywhere on it. */
@@ -75,6 +76,7 @@ public:
 		SLATE_ATTRIBUTE(FVector2D, Seat)      // app metres (x, z); NaN = none
 		SLATE_ATTRIBUTE(int32, Floor)         // index into the current map’s floor tabs
 		SLATE_EVENT(FS2COnBlock, OnPick)
+		SLATE_EVENT(FS2COnMapSeat, OnPickSeat)
 		SLATE_EVENT(FS2CIsBlockSelectable, IsBlockSelectable)
 	SLATE_END_ARGS()
 
@@ -109,11 +111,22 @@ private:
 	FVector2D ToLocal(const FVector2f& Data, const FVector2D& Size) const;
 	FVector2D ToData(const FVector2D& Local, const FVector2D& Size) const;
 	FString HitBlock(const FVector2D& Local, const FVector2D& Size) const;
+	struct FSeatTile { FVector2f Position; FString Row; int32 Num; };
+	struct FTheaterFloor
+	{
+		FString Name;
+		FVector2f Min, Max;
+		FPoly Outline, Stage;
+		TArray<FSeatTile> Seats;
+	};
+	const FTheaterFloor* TheaterFloor() const;
+	const FSeatTile* HitSeat(const FTheaterFloor& Plan, const FVector2D& Local, const FVector2D& Size) const;
 
 	TAttribute<FString> Selected;
 	TAttribute<FVector2D> Seat;
 	TAttribute<int32> Floor;
 	FS2COnBlock OnPick;
+	FS2COnMapSeat OnPickSeat;
 	FS2CIsBlockSelectable IsBlockSelectable;
 	FString Hover;
 	float K = 1.f;
