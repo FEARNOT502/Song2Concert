@@ -44,6 +44,15 @@ try {
     ]));
     const cam = pipe.camera;
     cam.updateWorldMatrix(true, false);
+    const eye = cam.getWorldPosition(cam.position.clone());
+    const direction = cam.getWorldDirection(cam.position.clone());
+    const { eye: homeEye, target } = walker.home;
+    const homeDirection = target.clone().sub(homeEye).normalize();
+    const tolerance = 1e-5;
+    if (defaultSeat || eye.distanceTo(homeEye) > tolerance || eye.distanceTo(venue.camera.pos) > tolerance
+      || direction.distanceTo(homeDirection) > tolerance || target.distanceTo(venue.camera.target) > tolerance) {
+      throw new Error('Rendered KSPO 360 camera does not match the picker FOH');
+    }
     return {
       seats: { blocks: catalog.blocks, seats, count, defaultSeat, stageTarget, eye: { sit: WALK.sit, stand: WALK.eye, back: 0.12 } },
       blockMap: {
@@ -51,10 +60,10 @@ try {
         decks: plan.decks.map(({ ring }) => ring), steps: plan.steps.map(({ ring }) => ring), masts: plan.masts,
       },
       ue: {
-        map: '/Game/Maps/KspoDome360', fohDeck: GYM_FOH['360'], fohEye: venue.camera.pos.toArray(), stageTarget, stageZ, defaultSeat,
+        map: '/Game/Maps/KspoDome360', fohDeck: GYM_FOH['360'], fohEye: eye.toArray(), stageTarget, stageZ, defaultSeat,
         camera: {
-          eye: cam.position.toArray(), direction: cam.getWorldDirection(cam.position.clone()).toArray(),
-          quaternion: cam.quaternion.toArray(), up: cam.up.toArray(), target: walker.home.target.toArray(),
+          eye: eye.toArray(), direction: direction.toArray(),
+          quaternion: cam.getWorldQuaternion(cam.quaternion.clone()).toArray(), up: cam.up.toArray(), target: target.toArray(),
           fov: cam.fov, aspect: cam.aspect, near: cam.near, far: cam.far,
           canvas: [pipe.renderer.domElement.width, pipe.renderer.domElement.height],
         },

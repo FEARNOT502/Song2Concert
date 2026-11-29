@@ -67,41 +67,6 @@ def add_hism(actor, name, mesh):
     return comp
 
 
-def instance_color_master():
-    """Lit, base colour = BaseColorFactor x per-instance custom data 0..2 (linear, as three.js multiplies
-    material.color by instanceColor). Two-sided like the web's seat material (side 2)."""
-    if LIB.does_asset_exist(COLOR_MASTER):
-        mat = unreal.load_asset(COLOR_MASTER)
-        MEL.delete_all_material_expressions(mat)
-    else:
-        folder, name = COLOR_MASTER.rsplit("/", 1)
-        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
-    mat.set_editor_property("two_sided", True)
-    mat.set_editor_property("used_with_instanced_static_meshes", True)
-    mat.set_editor_property("used_with_nanite", True)
-
-    def e(cls, x, y, **props):
-        ex = MEL.create_material_expression(mat, cls, x, y)
-        for k, v in props.items():
-            ex.set_editor_property(k, v)
-        return ex
-
-    col = e(unreal.MaterialExpressionPerInstanceCustomData3Vector, -700, 0, data_index=0)
-    factor = e(unreal.MaterialExpressionVectorParameter, -700, -200, parameter_name="BaseColorFactor",
-               default_value=unreal.LinearColor(1, 1, 1, 1))
-    mul = e(unreal.MaterialExpressionMultiply, -400, -100)
-    MEL.connect_material_expressions(factor, "", mul, "A")
-    MEL.connect_material_expressions(col, "", mul, "B")
-    MEL.connect_material_property(mul, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    rough = e(unreal.MaterialExpressionScalarParameter, -400, 150, parameter_name="RoughnessFactor", default_value=0.9)
-    MEL.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    metal = e(unreal.MaterialExpressionScalarParameter, -400, 300, parameter_name="MetallicFactor", default_value=0.0)
-    MEL.connect_material_property(metal, "", unreal.MaterialProperty.MP_METALLIC)
-    MEL.recompile_material(mat)
-    LIB.save_loaded_asset(mat)
-    return mat
-
-
 def instance_color_mi(master, name, facts):
     mi_name = "MI_Color_" + name
     path = COLOR_MI_DIR + "/" + mi_name
@@ -182,7 +147,10 @@ def main():
             for idx in range(item["count"]):
                 for k in range(3):
                     comp.set_custom_data_value(idx, k, float(colors[idx * 3 + k]), False)
-            color_master = color_master or instance_color_master()
+            if color_master is None:
+                color_master = unreal.load_asset(COLOR_MASTER)
+                if not color_master:
+                    raise RuntimeError("Assemble KSPO GENERAL first to create " + COLOR_MASTER)
             comp.set_material(0, instance_color_mi(color_master, name, venue["meshes"][name]["materials"][0]))
             stats["instance_colors"][name] = len({tuple(colors[i:i + 3]) for i in range(0, len(colors), 3)})
         count = comp.get_instance_count()
@@ -220,8 +188,8 @@ def main():
 
     cam = view["camera"]
     eye = loc(*cam["eye"])
-    dx, dy, dz = cam["direction"][0], cam["direction"][2], cam["direction"][1]
-    camera = spawn(unreal.CameraActor, eye, unreal.Rotator(roll=0, pitch=math.degrees(math.asin(dz)), yaw=math.degrees(math.atan2(dy, dx))),
+    target = loc(*cam["target"])
+    camera = spawn(unreal.CameraActor, eye, unreal.MathLibrary.find_look_at_rotation(eye, target),
                    label="FOH_Camera", folder="Views")
     cc = camera.camera_component
     cc.set_editor_property("field_of_view", math.degrees(2 * math.atan(math.tan(math.radians(cam["fov"] / 2)) * cam["aspect"])))

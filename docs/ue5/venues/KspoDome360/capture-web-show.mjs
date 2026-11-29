@@ -2,7 +2,7 @@
 // Freeze automatic drawing once the track is analyzed, then render the requested cue times.
 //
 //   npm.cmd run build
-//   node docs/ue5/venues/KspoDome360/capture-web-show.mjs <audio file> <out dir> <t1,t2,...> [--width 1600 --height 900]
+//   node docs/ue5/venues/KspoDome360/capture-web-show.mjs <audio file> <out dir> <t1,t2,...> [--width 1600 --height 900] [--hide-hud]
 //
 // Writes web-<song time>-<part>.png (the song time the frame was drawn for, read from the stage's beat tracker).
 import { mkdir } from 'node:fs/promises';
@@ -59,6 +59,12 @@ try {
   // The debug URL exposes the stage API; hide its diagnostic overlay in the evidence.
   const stats = page.getByText('gpu ms', { exact: true });
   if (await stats.count()) await stats.evaluate((label) => { label.parentElement.parentElement.hidden = true; });
+  if (process.argv.includes('--hide-hud')) {
+    await page.evaluate(() => window.__stage.debug.pipe.renderer.domElement.classList.add('s2c-capture-canvas'));
+    await page.addStyleTag({
+      content: 'body *:not(.s2c-capture-canvas):not(:has(.s2c-capture-canvas)) { visibility: hidden !important; }',
+    });
+  }
   const shots = [];
   for (const t of times) {
     const [now, part] = await page.evaluate((time) => {

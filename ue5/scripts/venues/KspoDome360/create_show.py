@@ -29,9 +29,12 @@ FIXTURES = {
     "par": (0.200, 0.123, 0.80, 1),
 }
 FLASH = {
-    "blinder": (0.42, 40.0, 90000.0, 0.35, 220.0),
-    "strobe": (0.60, 24.0, 75000.0, 0.30, 190.0),
+    "blinder": (0.42, 40.0, 0.35, 220.0),
+    "strobe": (0.60, 24.0, 0.30, 190.0),
 }
+# Keep the physical keys on the infield. KR1's 64 m reach still applies to
+# the moving beam volumes, which are independent of surface lighting.
+KEY_REACH_M = 38.0
 
 
 def log(msg):
@@ -295,7 +298,8 @@ def main():
             comp.set_custom_data_value(i, 5, softness, False)
         stats[kind] = len(xs)
 
-    # Flash volumes and face instances follow the scene export.
+    # show.js flashUnits: emissive faces, beam volumes and flares, with no
+    # physical spotlights washing the seating bowl.
     flash = spawn(unreal.StaticMeshActor, unreal.Vector(0, 0, 0), label="Show_Flash", tags=["S2C.Flash"])
     face_mat = unreal.load_asset("/Game/Porting/Materials/M_S2C_FlashFace")
     flare_mat = unreal.load_asset("/Game/Porting/Materials/M_S2C_FlashFlare")
@@ -305,7 +309,7 @@ def main():
             m = c.get_editor_property("static_mesh")
             if m and m.get_name() in venue["flashMeshes"]:
                 flash_faces[m.get_name()] = c
-    for kind, (half, length, candela, aperture, flare_cm) in FLASH.items():
+    for kind, (half, length, aperture, flare_cm) in FLASH.items():
         banks = [proto for proto, role in venue["flashMeshes"].items() if role == kind]
         faces = [t for proto in banks for t in instances[proto]["transforms"]]
         if not faces:
@@ -322,7 +326,7 @@ def main():
         flare.set_editor_property("component_tags", [unreal.Name("flare"), unreal.Name(kind)])
         xs = []
         flare_xs = []
-        for i, t in enumerate(faces):
+        for t in faces:
             rot = web_quat(t[3:7])
             fwd = rot.rotate_vector(unreal.Vector(0, 1, 0))   # the face's web +Z (three's lookAt) is UE +Y
             loc = ue(*t[:3]) + fwd * 25.0
@@ -330,8 +334,6 @@ def main():
             xs.append(unreal.Transform(location=loc, rotation=unreal.MathLibrary.make_rot_from_x(fwd),
                                        scale=unreal.Vector(length, radius, radius)))
             flare_xs.append(unreal.Transform(location=ue(*t[:3]) + fwd * 35.0))
-            spot(loc, loc + fwd * 1000.0, candela, math.degrees(half), "Show_%s_%d" % (kind.capitalize(), i),
-                 ["S2C.FlashLight", kind], volumetric=0.35, radius=7000.0, inner=0.35)
         comp.add_instances(xs, False, True)
         for i in range(len(xs)):
             comp.set_custom_data_value(i, 4, aperture, False)
@@ -373,9 +375,10 @@ def main():
         light_data = json.load(source)
     for i, light in enumerate(light_data):
         role = "KeyLight" if light["role"] == "show" else "MoverLight"
+        distance = min(light["distance"], KEY_REACH_M) if role == "KeyLight" else light["distance"]
         spot(ue(*light["position"]), ue(*light["target"]), 0.0, math.degrees(light["angle"]),
              "Show_%s_%d" % (role, i), ["S2C." + role], volumetric=0.16 if role == "KeyLight" else 0.0,
-             radius=100.0 * light["distance"], inner=1.0 - light["penumbra"])
+             radius=100.0 * distance, inner=1.0 - light["penumbra"])
         stats[role] = stats.get(role, 0) + 1
 
     # haze and exposure
@@ -398,8 +401,12 @@ def main():
     ppv = spawn(unreal.PostProcessVolume, unreal.Vector(0, 4500, 1000), label="Show_PostProcess", tags=["S2C.PPV"])
     ppv.set_editor_property("unbound", True)
     s = ppv.get_editor_property("settings")
-    for k, v in (("override_auto_exposure_min_brightness", True), ("auto_exposure_min_brightness", 1.0),
-                 ("override_auto_exposure_max_brightness", True), ("auto_exposure_max_brightness", 4.0),
+    # The web uses a fixed grade, so the dark house should not raise exposure.
+    for k, v in (("override_auto_exposure_method", True),
+                 ("auto_exposure_method", unreal.AutoExposureMethod.AEM_MANUAL),
+                 ("override_auto_exposure_apply_physical_camera_exposure", True),
+                 ("auto_exposure_apply_physical_camera_exposure", False),
+                 ("override_auto_exposure_bias", True), ("auto_exposure_bias", 0.0),
                  ("override_bloom_intensity", True), ("bloom_intensity", 0.38),
                  ("override_bloom_threshold", True), ("bloom_threshold", 1.2)):
         s.set_editor_property(k, v)
