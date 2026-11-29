@@ -10,6 +10,7 @@
 #include "Components/LocalFogVolumeComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/Material.h"
 #include "Components/SpotLightComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
@@ -559,6 +560,98 @@ void AS2CShowDirector::UpdateScreens(const FString& Path)
 	}
 }
 
+void AS2CShowDirector::BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshComponent*>& Taken)
+{
+	static const FName FaceMaterialName(TEXT("M_S2C_FlashFace"));
+	const FName Kind = Bank.bBlinder ? FName(TEXT("blinder")) : FName(TEXT("strobe"));
+	const FString& Map = S2C::FVenueCatalog::Current().Map;
+	// Compatibility for maps baked before the flash face material was assigned.
+	auto IsLegacyFace = [&](FName Name)
+	{
+		if (Map == TEXT("Stadium")) return Name == (Bank.bBlinder ? FName(TEXT("I_SG2_51")) : FName(TEXT("I_SG2_53")));
+		if (Map == TEXT("Stadium360")) return Bank.bBlinder
+			? Name == TEXT("I_SR3_69") || Name == TEXT("I_Concert_equipment_2") : Name == TEXT("I_SR3_71");
+		return Map == TEXT("Club") && Bank.bBlinder && (Name == TEXT("S_Mesh_8") || Name == TEXT("S_Mesh_9")
+			|| Name == TEXT("S_Mesh_10") || Name == TEXT("S_Mesh_11"));
+	};
+	TArray<FVector> Origins;
+	for (int32 I = 0; I < Bank.Level.Num(); ++I)
+	{
+		FTransform T;
+		Bank.Beam->GetInstanceTransform(I, T, true);
+		Origins.Add(T.GetLocation());
+	}
+	UMaterialInterface* FlashFaceMaterial = nullptr;
+	TSet<int32> BoundUnits;
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		TArray<UStaticMeshComponent*> Meshes;
+		It->GetComponents(Meshes);
+		for (UStaticMeshComponent* Mesh : Meshes)
+		{
+			if (Taken.Contains(Mesh) || !Mesh->GetStaticMesh()) continue;
+			const bool bTagged = Mesh->ComponentHasTag(TEXT("S2C.FlashFace"));
+			const bool bLegacy = IsLegacyFace(Mesh->GetStaticMesh()->GetFName());
+			const UMaterialInterface* Material = Mesh->GetMaterial(0);
+			const bool bFaceMaterial = Material && Material->GetBaseMaterial() && Material->GetBaseMaterial()->GetFName() == FaceMaterialName;
+			if ((!bTagged && !bLegacy && !bFaceMaterial) || (bTagged && !Mesh->ComponentHasTag(Kind))) continue;
+
+			UInstancedStaticMeshComponent* Face = Cast<UInstancedStaticMeshComponent>(Mesh);
+			TArray<int32> Units;
+			const int32 Count = Face ? Face->GetInstanceCount() : 1;
+			int32 Matched = 0;
+			for (int32 I = 0; I < Count; ++I)
+			{
+				FTransform T;
+				if (Face && !Face->GetInstanceTransform(I, T, true)) { Units.Add(INDEX_NONE); continue; }
+				const FVector Position = Face ? T.GetLocation() : Mesh->Bounds.Origin;
+				int32 Unit = INDEX_NONE;
+				double Best = FMath::Square(150.0);
+				for (int32 J = 0; J < Origins.Num(); ++J)
+				{
+					const double Distance = FVector::DistSquared(Position, Origins[J]);
+					if (Distance < Best) { Best = Distance; Unit = J; }
+				}
+				Units.Add(Unit);
+				Matched += Unit != INDEX_NONE;
+			}
+			// A component shares its material across instances. Leave unrelated geometry alone.
+			if (!Matched || Matched != Count) continue;
+			if (!bFaceMaterial)
+			{
+				if (!FlashFaceMaterial) FlashFaceMaterial = LoadObject<UMaterialInterface>(nullptr,
+					TEXT("/Game/Porting/Materials/M_S2C_FlashFace.M_S2C_FlashFace"));
+				if (!FlashFaceMaterial) continue;
+			}
+			if (!Face)
+			{
+				// Club exports its lamp faces as individual world-baked static meshes.
+				Face = NewObject<UInstancedStaticMeshComponent>(this);
+				Face->SetMobility(EComponentMobility::Movable);
+				Face->SetStaticMesh(Mesh->GetStaticMesh());
+				Face->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Face->SetCastShadow(false);
+				Face->SetNumCustomDataFloats(3);
+				Face->SetMaterial(0, bFaceMaterial ? Mesh->GetMaterial(0) : FlashFaceMaterial);
+				AddInstanceComponent(Face);
+				Face->RegisterComponent();
+				Face->AddInstance(Mesh->GetComponentTransform(), true);
+				Mesh->SetVisibility(false);
+			}
+			else
+			{
+				if (Face->NumCustomDataFloats < 3) Face->SetNumCustomDataFloats(3);
+				if (!bFaceMaterial) Face->SetMaterial(0, FlashFaceMaterial);
+			}
+			for (int32 Unit : Units) BoundUnits.Add(Unit);
+			Taken.Add(Mesh);
+			Bank.Faces.Add(Face, MoveTemp(Units));
+		}
+	}
+	if (BoundUnits.Num() != Origins.Num())
+		UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: %s faces bound for %d/%d units"), *Kind.ToString(), BoundUnits.Num(), Origins.Num());
+}
+
 void AS2CShowDirector::FindRig()
 {
 	TMap<FName, UInstancedStaticMeshComponent*> FixtureMeshes;
@@ -645,7 +738,7 @@ void AS2CShowDirector::FindRig()
 	// blinders and strobes (create_dome_show.py): the wide beams and flares on Show_Flash, the lamp faces in the venue's
 	// instanced meshes (concert-production.js flashUnits), a real light per unit
 	TArray<UInstancedStaticMeshComponent*> FlashFlares;
-	TSet<const UInstancedStaticMeshComponent*> FacesTaken;
+	TSet<const UStaticMeshComponent*> FacesTaken;
 	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
 	{
 		if (!It->ActorHasTag(TEXT("S2C.Flash"))) continue;
@@ -659,15 +752,8 @@ void AS2CShowDirector::FindRig()
 			FFlashBank Bank;
 			Bank.bBlinder = bBlinder;
 			Bank.Beam = Ism;
-			// the lamp faces: the dome's mesh, else the venue's instanced mesh of one face per unit at the units
-			TArray<FVector> Units;
-			for (int32 I = 0; I < Ism->GetInstanceCount(); ++I) { FTransform T; Ism->GetInstanceTransform(I, T, true); Units.Add(T.GetLocation()); }
-			// (the show script gives the real faces three custom floats and M_S2C_FlashFace: any other mesh there is not one)
-			TMap<FName, UInstancedStaticMeshComponent*> FaceMeshes;
-			for (const auto& [Key, Candidate] : FixtureMeshes) if (Candidate && Candidate->NumCustomDataFloats >= 3) FaceMeshes.Add(Key, Candidate);
-			Bank.Face = FindFixtureBank(FaceMeshes, bBlinder ? TEXT("I_DG1_47") : TEXT("I_DG1_49"), Units, 1, 150, true, FacesTaken);
-			if (!Bank.Face) UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: %s faces not found among the venue's meshes"), bBlinder ? TEXT("blinder") : TEXT("strobe"));
 			Bank.Level.SetNumZeroed(Ism->GetInstanceCount());
+			BindFlashFaces(Bank, FacesTaken);
 			Flashes.Add(Bank);
 		}
 	}
@@ -696,8 +782,8 @@ void AS2CShowDirector::FindRig()
 				L->SetIntensity(0.f);
 			}
 		}
-		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %s: %d units, face %s, flare %s, %d lights at %.0f cd"), Bank.bBlinder ? TEXT("blinders") : TEXT("strobes"),
-			Bank.Level.Num(), Bank.Face ? *Bank.Face->GetStaticMesh()->GetName() : TEXT("missing"),
+		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %s: %d units, %d face components, flare %s, %d lights at %.0f cd"), Bank.bBlinder ? TEXT("blinders") : TEXT("strobes"),
+			Bank.Level.Num(), Bank.Faces.Num(),
 			Bank.Flare ? TEXT("yes") : TEXT("missing"), Bank.Lights.Num(), Bank.Candela);
 	}
 	MoverLights.Sort([](const USpotLightComponent& L, const USpotLightComponent& R) { return L.GetOwner()->GetName() < R.GetOwner()->GetName(); });
@@ -1296,14 +1382,7 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 				const float Data[] = { Colour.R, Colour.G, Colour.B, Level };
 				Bank.Beam->SetCustomData(I, MakeArrayView(Data), false);
 			}
-			if (Bank.Face && I < Bank.Face->GetInstanceCount() && Bank.Face->NumCustomDataFloats >= 3)
-			{
-				const FLinearColor Glow = Bank.bBlinder
-					? FLinearColor(.05f, .02f, .006f) * (.3f + Show) + FMath::Lerp(Warm, FLinearColor::White, 0.45f * L) * (L * 80.f)
-					: FLinearColor(.02f, .022f, .026f) + FMath::Lerp(Colour, FLinearColor::White, 0.55f * L) * (L * 130.f);
-				const float Data[] = { Glow.R, Glow.G, Glow.B };
-				Bank.Face->SetCustomData(I, MakeArrayView(Data), false);
-			}
+
 			if (Bank.Flare && I < Bank.Flare->GetInstanceCount())
 			{
 				const float Data[] = { Colour.R, Colour.G, Colour.B, L * (Bank.bBlinder ? 1.15f : 1.35f) };
@@ -1316,7 +1395,20 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 			}
 		}
 		if (Bank.Beam) Bank.Beam->MarkRenderInstancesDirty();
-		if (Bank.Face) Bank.Face->MarkRenderInstancesDirty();
+		for (const auto& [Face, Units] : Bank.Faces)
+		{
+			for (int32 I = 0; I < Units.Num(); ++I)
+			{
+				if (!Bank.Level.IsValidIndex(Units[I])) continue;
+				const float L = Bank.Level[Units[I]];
+				const FLinearColor Glow = Bank.bBlinder
+					? FLinearColor(.05f, .02f, .006f) * (.3f + Show) + FMath::Lerp(Warm, FLinearColor::White, 0.45f * L) * (L * 80.f)
+					: FLinearColor(.02f, .022f, .026f) + FMath::Lerp(Colour, FLinearColor::White, 0.55f * L) * (L * 130.f);
+				const float Data[] = { Glow.R, Glow.G, Glow.B };
+				Face->SetCustomData(I, MakeArrayView(Data), false);
+			}
+			Face->MarkRenderInstancesDirty();
+		}
 		if (Bank.Flare) Bank.Flare->MarkRenderInstancesDirty();
 	}
 }

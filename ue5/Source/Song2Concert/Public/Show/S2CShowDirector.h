@@ -155,12 +155,14 @@ private:
 	struct FFlashBank
 	{
 		bool bBlinder = true;
-		TObjectPtr<UInstancedStaticMeshComponent> Beam, Face, Flare;
+		TObjectPtr<UInstancedStaticMeshComponent> Beam, Flare;
+		TMap<UInstancedStaticMeshComponent*, TArray<int32>> Faces; // instance index -> flash unit, INDEX_NONE if unmatched
 		TArray<TObjectPtr<USpotLightComponent>> Lights;
 		TArray<float> Level;
 		float Candela = 0.f;
 	};
 	TArray<FFlashBank> Flashes;
+	void BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshComponent*>& Taken);
 	void DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt);
 
 	void FindRig();
