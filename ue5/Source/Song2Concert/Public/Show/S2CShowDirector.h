@@ -22,6 +22,7 @@ class ULocalFogVolumeComponent;
 class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
 class USpotLightComponent;
+class ULightComponent;
 class UExponentialHeightFogComponent;
 class UFont;
 class UMaterialInstanceDynamic;
@@ -247,7 +248,7 @@ private:
 	bool CallAudio(FName Function, TFunctionRef<void(UFunction*, uint8*)> SetArgs, TFunctionRef<void(UFunction*, uint8*)> ReadOut) const;
 
 	TArray<FBeamSet> Beams;
-	TArray<TPair<TObjectPtr<USpotLightComponent>, float>> HouseSpots;   // light, intensity with the house up
+	TArray<TPair<TObjectPtr<ULightComponent>, float>> HouseLights;   // light, intensity with the house up
 	TArray<TObjectPtr<USpotLightComponent>> KeyLights;
 	TArray<TObjectPtr<USpotLightComponent>> MoverLights;               // follow the first beams of the "spot" set
 	TObjectPtr<UExponentialHeightFogComponent> Fog;

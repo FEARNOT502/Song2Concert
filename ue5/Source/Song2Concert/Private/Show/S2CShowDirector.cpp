@@ -8,6 +8,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LocalFogVolumeComponent.h"
+#include "Components/LightComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/Material.h"
@@ -215,8 +216,8 @@ void AS2CShowDirector::BeginPlay()
 	// -S2CSyncProbe=<dir>: record the output (WASAPI loopback) and the lights' song time on one clock
 	FString ProbeDir;
 	if (FParse::Value(FCommandLine::Get(), TEXT("S2CSyncProbe="), ProbeDir)) SyncProbe = S2C::FSyncProbe::Start(ProbeDir);
-	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %d beam sets, %d house spots, %d key lights, %d mover lights, fog %s, audio %s"),
-		Beams.Num(), HouseSpots.Num(), KeyLights.Num(), MoverLights.Num(), Fog ? TEXT("yes") : TEXT("no"),
+	UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: %d beam sets, %d house lights, %d key lights, %d mover lights, fog %s, audio %s"),
+		Beams.Num(), HouseLights.Num(), KeyLights.Num(), MoverLights.Num(), Fog ? TEXT("yes") : TEXT("no"),
 		AudioSubsystem() ? TEXT("found") : TEXT("not built yet"));
 }
 
@@ -747,11 +748,16 @@ void AS2CShowDirector::FindRig()
 				if (Mesh && Mesh->GetName().StartsWith(TEXT("I_"))) FixtureMeshes.Add(Mesh->GetFName(), Ism);
 			}
 		}
+		if (A->ActorHasTag(TEXT("S2C.HouseSpot")))
+		{
+			TArray<ULightComponent*> Lights;
+			A->GetComponents(Lights);
+			for (ULightComponent* Light : Lights) HouseLights.Add({ Light, Light->Intensity });
+		}
 		TArray<USpotLightComponent*> Spots;
 		A->GetComponents(Spots);
 		for (USpotLightComponent* S : Spots)
 		{
-			if (A->ActorHasTag(TEXT("S2C.HouseSpot"))) HouseSpots.Add({ S, S->Intensity });
 			if (A->ActorHasTag(TEXT("S2C.KeyLight"))) KeyLights.Add(S);
 			if (A->ActorHasTag(TEXT("S2C.MoverLight"))) MoverLights.Add(S);
 		}
@@ -1478,7 +1484,7 @@ void AS2CShowDirector::DriveLights()
 	const float Show = 1.f - House;
 	// stopped, the house is lit a little brighter than the web's (the user found it too dark)
 	constexpr float HouseGain = 1.8f;
-	for (auto& [Light, Full] : HouseSpots) if (Light) Light->SetIntensity(Full * House * HouseGain);
+	for (auto& [Light, Full] : HouseLights) if (Light) Light->SetIntensity(Full * House * HouseGain);
 	const FLinearColor Warm = FLinearColor::MakeFromColorTemperature(4600.f);
 	for (int32 I = 0; I < KeyLights.Num(); ++I)
 	{
