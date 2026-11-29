@@ -20,6 +20,7 @@ class UMaterialParameterCollection;
 class UMaterialInterface;
 class ULocalFogVolumeComponent;
 class UInstancedStaticMeshComponent;
+class UStaticMeshComponent;
 class USpotLightComponent;
 class UExponentialHeightFogComponent;
 class UFont;
@@ -134,6 +135,8 @@ private:
 	struct FPose
 	{
 		S2C::WebRig::FFixture Fixture;
+		TOptional<S2C::WebRig::FFixture> SectorCue;
+		double SectorYaw = 0;
 		S2C::WebRig::FMover Mover;
 		FVector HeadPivot = FVector::ZeroVector, RestLens = FVector::ZeroVector;
 		FVector PosedHead = FVector::ZeroVector;
@@ -166,6 +169,8 @@ private:
 	void DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt);
 
 	void FindRig();
+	void ConfigureRoundCues(FBeamSet& Set);
+	FBox BeamRoomBounds = FBox(FVector(-110, -35, -1), FVector(110, 198, 63));
 	void BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
 	void DriveFixtureParts(FBeamSet& Set);
 	void ReadPlayback(float Dt);

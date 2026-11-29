@@ -592,8 +592,9 @@ void AS2CShowDirector::BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshCo
 			if (Taken.Contains(Mesh) || !Mesh->GetStaticMesh()) continue;
 			const bool bTagged = Mesh->ComponentHasTag(TEXT("S2C.FlashFace"));
 			const bool bLegacy = IsLegacyFace(Mesh->GetStaticMesh()->GetFName());
-			const UMaterialInterface* Material = Mesh->GetMaterial(0);
-			const bool bFaceMaterial = Material && Material->GetBaseMaterial() && Material->GetBaseMaterial()->GetFName() == FaceMaterialName;
+			UMaterialInterface* Material = Mesh->GetMaterial(0);
+			const UMaterial* BaseMaterial = Material ? Material->GetBaseMaterial() : nullptr;
+			const bool bFaceMaterial = BaseMaterial && BaseMaterial->GetFName() == FaceMaterialName;
 			if ((!bTagged && !bLegacy && !bFaceMaterial) || (bTagged && !Mesh->ComponentHasTag(Kind))) continue;
 
 			UInstancedStaticMeshComponent* Face = Cast<UInstancedStaticMeshComponent>(Mesh);
@@ -650,6 +651,55 @@ void AS2CShowDirector::BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshCo
 	}
 	if (BoundUnits.Num() != Origins.Num())
 		UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: %s faces bound for %d/%d units"), *Kind.ToString(), BoundUnits.Num(), Origins.Num());
+}
+
+void AS2CShowDirector::ConfigureRoundCues(FBeamSet& Set)
+{
+	const FVector Centre(0, StageZ * 100, 0);
+	int32 Counts[8]{};
+	for (int32 I = 0; I < Set.Fixtures.Num(); ++I)
+	{
+		FPose& Pose = Set.Fixtures[I];
+		FFixture& Cue = Pose.SectorCue.Emplace(Pose.Fixture);
+		FVector Radial = Cue.Mount - Centre;
+		if (Radial.SizeSquared2D() < FMath::Square(100.0)) Radial = Cue.HomeAim;
+		const double Angle = FMath::RadiansToDegrees(FMath::Atan2(-Radial.X, Radial.Y));
+		const int32 Sector = (FMath::RoundToInt(Angle / 90.0) + 4) % 4;
+		Pose.SectorYaw = Sector * 90.0;
+		const auto Local = [&](FVector V) { return V.RotateAngleAxis(-Pose.SectorYaw, FVector::UpVector); };
+		Cue.Mount = Local(Cue.Mount - Centre);
+		Cue.Stage = Local(Cue.Stage - Centre);
+		Cue.HomeAim = Local(Cue.HomeAim);
+		const double Reach = Set.Scale[I].X;
+		Cue.House = FVector(Cue.Stage.X, Cue.Stage.Y + Reach * 55, Cue.Mount.Z * .39);
+		Cue.Span = Reach * .48;
+		// Give every side its own fixture sequence and effect phase, including floor fixtures.
+		Cue.Group = Sector * 2 + int32(Cue.bFloor);
+		Cue.Index = Counts[Cue.Group]++;
+	}
+	for (FPose& Pose : Set.Fixtures) Pose.SectorCue->Count = Counts[Pose.SectorCue->Group];
+}
+
+static void ReadRoundBeamBounds(const FString& MapKey, FBox& Bounds)
+{
+	FString Text;
+	TSharedPtr<FJsonObject> Map;
+	if (!FFileHelper::LoadFileToString(Text, *(FPaths::ProjectContentDir() / TEXT("NonAssets/Venues") / (MapKey + TEXT("-block-map.json"))))
+		|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Map) || !Map) return;
+	const TArray<TSharedPtr<FJsonValue>>* Outline = nullptr;
+	double Offset = 0;
+	if (!Map->TryGetArrayField(TEXT("outer"), Outline) || !Outline || Outline->IsEmpty() || !Map->TryGetNumberField(TEXT("dz"), Offset)) return;
+	FBox Footprint(ForceInit);
+	for (const auto& Point : *Outline)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Pair = nullptr;
+		if (Point->TryGetArray(Pair) && Pair && Pair->Num() == 2)
+			Footprint += FVector((*Pair)[0]->AsNumber(), (*Pair)[1]->AsNumber() + Offset, 0);
+	}
+	if (!Footprint.IsValid || Footprint.GetSize().X <= 0 || Footprint.GetSize().Y <= 0) return;
+	const double Height = FMath::Max(63.0, Footprint.GetExtent().GetMax());
+	Bounds = FBox(FVector(Footprint.Min.X - 3, Footprint.Min.Y - 3, -1),
+		FVector(Footprint.Max.X + 3, Footprint.Max.Y + 3, Height));
 }
 
 void AS2CShowDirector::FindRig()
@@ -733,7 +783,14 @@ void AS2CShowDirector::FindRig()
 		}
 	}
 	BankTaken.Reset();
-	for (FBeamSet& Set : Beams) BindFixtureParts(Set, FixtureMeshes);
+	const S2C::FRoom& Room = S2C::FVenueCatalog::Current();
+	const bool bRound = Room.Mode == TEXT("360");
+	if (bRound) ReadRoundBeamBounds(Room.MapKey, BeamRoomBounds);
+	for (FBeamSet& Set : Beams)
+	{
+		BindFixtureParts(Set, FixtureMeshes);
+		if (bRound && Set.Kind != TEXT("stand4f")) ConfigureRoundCues(Set);
+	}
 
 	// blinders and strobes (create_dome_show.py): the wide beams and flares on Show_Flash, the lamp faces in the venue's
 	// instanced meshes (concert-production.js flashUnits), a real light per unit
@@ -1321,7 +1378,9 @@ void AS2CShowDirector::DriveBeams(float Dt)
 			}
 			else
 			{
-				Set.Dir[I] = StepMover(S, P.Mover, Frame, Dt);
+				Set.Dir[I] = P.SectorCue.IsSet()
+					? StepMover(P.SectorCue.GetValue(), P.Mover, Frame, Dt).RotateAngleAxis(P.SectorYaw, FVector::UpVector)
+					: StepMover(S, P.Mover, Frame, Dt);
 			}
 
 			const FVector Dir = Set.Dir[I];
@@ -1337,7 +1396,8 @@ void AS2CShowDirector::DriveBeams(float Dt)
 			// Keep the web's optical angle. Limit the drawn proxy to a conservative
 			// room envelope; finer occlusion against the scene is per pixel.
 			const FVector OriginM = Set.Origin[I] / 100.0;
-			const FVector Min(-110, -35, -1), Max(110, 198, 63);
+			const FVector& Min = BeamRoomBounds.Min;
+			const FVector& Max = BeamRoomBounds.Max;
 			for (int32 Axis = 0; Axis < 3; ++Axis)
 			{
 				if (FMath::Abs(Dir[Axis]) > .001)
