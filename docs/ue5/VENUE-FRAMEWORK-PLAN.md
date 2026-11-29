@@ -100,3 +100,8 @@
   - 관객 림·워시
   - 시어터 리그 곡 구동
   - 360 빔 경계와 방향별 큐(Codex KSPO 요청)
+
+### 분담 (2026-11-29)
+
+- Codex: 블라인더 발광면, 베뉴별 블록 지도, 시어터 층별 피커, 360 방향별 큐, 시어터 리그 구동, 관객 림·워시, 패키지 자동화 경로. 브랜치는 `codex/ue5-stage2`(`.worktrees/ue5-stage2-codex`), 지시서는 `docs/ue5/CODEX-STAGE2.md`.
+- Claude Code: 베뉴별 룸 IR·음향(오디오 경로), Codex 결과 리뷰와 병합.
