@@ -1,0 +1,31 @@
+{
+  "map": "/Game/Maps/Club",
+  "fohEye": [
+    0,
+    1.7,
+    6.3
+  ],
+  "stageTarget": [
+    0,
+    2.05,
+    0.4
+  ],
+  "defaultSeat": null,
+  "camera": {
+    "pos": [
+      0,
+      1.7,
+      6.3
+    ],
+    "target": [
+      0,
+      2.05,
+      0.4
+    ],
+    "fov": 62,
+    "near": 0.05,
+    "far": 60
+  },
+  "hazeDensity": 0.0022,
+  "beamGain": 0.45
+}

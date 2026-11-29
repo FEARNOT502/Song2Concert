@@ -1,0 +1,29 @@
+{
+  "map": "/Game/Maps/Stadium",
+  "fohEye": [
+    0,
+    2.8,
+    126
+  ],
+  "stageTarget": [
+    0,
+    12.309,
+    20
+  ],
+  "defaultSeat": null,
+  "camera": {
+    "pos": [
+      0,
+      2.8,
+      126
+    ],
+    "target": [
+      0,
+      12.309,
+      20
+    ],
+    "fov": 59,
+    "near": 0.16,
+    "far": 1800
+  }
+}
