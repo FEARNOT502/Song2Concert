@@ -69,5 +69,15 @@ $executable = Get-ChildItem -LiteralPath $archive -File -Filter 'Song2Concert.ex
 if (-not $executable) {
     throw "BuildCookRun finished without an archived Song2Concert.exe. Log: $logDir\build-cook-run.log"
 }
+
+# The Development automation tests resolve fixtures relative to ProjectDir.
+# In the archive, ProjectDir is Windows/Song2Concert, so mirror only their data in Windows/docs.
+$packageRoot = $executable.Directory.FullName
+foreach ($fixtures in @('docs/ue5/analysis/vectors', 'docs/ue5/audio-impl/fixtures', 'docs/ue5/palette')) {
+    $source = Join-Path $workspace $fixtures
+    $targetParent = Join-Path $packageRoot (Split-Path -Parent $fixtures)
+    New-Item -ItemType Directory -Force -Path $targetParent | Out-Null
+    Copy-Item -LiteralPath $source -Destination $targetParent -Recurse -Force
+}
 Write-Host "Packaged executable: $($executable.FullName)"
 Write-Host "UAT logs: $logDir"
