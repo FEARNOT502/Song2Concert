@@ -96,26 +96,11 @@ namespace
 		return bIn;
 	}
 
-	struct FMapData
-	{
-		TArray<FVector2f> Outer, Field;
-		TArray<TArray<FVector2f>> Decks, Steps;
-		FVector2f Min = FVector2f(1e9f), Max = FVector2f(-1e9f);
-		float Dz = 114.f;
-		bool bLoaded = false;
-	};
-
 	TArray<FVector2f> Ring(const TArray<TSharedPtr<FJsonValue>>& A, float Dz = 0)
 	{
 		TArray<FVector2f> P;
 		for (const TSharedPtr<FJsonValue>& V : A) { const TArray<TSharedPtr<FJsonValue>>& Xz = V->AsArray(); P.Add(FVector2f(float(Xz[0]->AsNumber()), float(Xz[1]->AsNumber()) - Dz)); }
 		return P;
-	}
-
-	FMapData& Map()
-	{
-		static FMapData M;
-		return M;
 	}
 
 	const FSlateResourceHandle& WhiteHandle()
@@ -264,68 +249,109 @@ int32 SS2CMark::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&
 	return Layer + 1;
 }
 
-// ------------------------------------------------------------------------------------------ dome map
-const TArray<SS2CDomeMap::FBlock>& SS2CDomeMap::Blocks()
+// ------------------------------------------------------------------------------------------ venue map
+struct SS2CVenueMap::FMapData
 {
-	static TArray<FBlock> B = []
+	TArray<FVector2f> Outer, Field, Masts;
+	TArray<TArray<FVector2f>> Decks, Steps;
+	TArray<FBlock> Blocks;
+	TArray<FString> Floors;
+	TMap<FString, int32> LevelByBlock;
+	FVector2f Min = FVector2f(1e9f), Max = FVector2f(-1e9f);
+	float Dz = 0;
+};
+
+TSharedPtr<const SS2CVenueMap::FMapData> SS2CVenueMap::LoadMap(const FString& MapKey)
+{
+	if (MapKey.IsEmpty()) return nullptr;
+	static TMap<FString, TSharedPtr<const FMapData>> Cache;
+	if (const auto* Existing = Cache.Find(MapKey)) return *Existing;
+	FString Text;
+	TSharedPtr<FJsonObject> O;
+	if (!FFileHelper::LoadFileToString(Text, *(FPaths::ProjectContentDir() / TEXT("NonAssets/Venues") / (MapKey + TEXT("-block-map.json"))))
+		|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), O) || !O) return nullptr;
+
+	const auto M = MakeShared<FMapData>();
+	M->Dz = float(O->GetNumberField(TEXT("dz")));
+	M->Outer = Ring(O->GetArrayField(TEXT("outer")));
+	M->Field = Ring(O->GetArrayField(TEXT("field")));
+	M->Masts = Ring(O->GetArrayField(TEXT("masts")), M->Dz);
+	for (const auto& D : O->GetArrayField(TEXT("decks"))) M->Decks.Add(Ring(D->AsArray(), M->Dz));
+	for (const auto& D : O->GetArrayField(TEXT("steps"))) M->Steps.Add(Ring(D->AsArray(), M->Dz));
+	const auto Expand = [&](const TArray<FVector2f>& Points)
 	{
-		TArray<FBlock> Out;
-		FMapData& M = Map();
-		FString Text;
-		TSharedPtr<FJsonObject> O;
-		if (!FFileHelper::LoadFileToString(Text, *(FPaths::ProjectContentDir() / TEXT("NonAssets/Venues/dome-block-map.json")))
-			|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), O) || !O) return Out;
-		M.Dz = float(O->GetNumberField(TEXT("dz")));
-		M.Outer = Ring(O->GetArrayField(TEXT("outer")));
-		M.Field = Ring(O->GetArrayField(TEXT("field")));
-		for (const TSharedPtr<FJsonValue>& D : O->GetArrayField(TEXT("decks"))) M.Decks.Add(Ring(D->AsArray(), M.Dz));
-		for (const TSharedPtr<FJsonValue>& D : O->GetArrayField(TEXT("steps"))) M.Steps.Add(Ring(D->AsArray(), M.Dz));
-		for (const TSharedPtr<FJsonValue>& V : O->GetArrayField(TEXT("blocks")))
+		for (const FVector2f& Point : Points) { M->Min = FVector2f::Min(M->Min, Point); M->Max = FVector2f::Max(M->Max, Point); }
+	};
+	Expand(M->Outer);
+	Expand(M->Field);
+	for (const auto& Deck : M->Decks) Expand(Deck);
+	const auto FloorLabel = [&](const FString& Level) -> FString
+	{
+		if (MapKey.StartsWith(TEXT("dome"))) return Level == TEXT("C") ? TEXT("BALCONY") : Level == TEXT("D") || Level == TEXT("E") ? TEXT("2F") : TEXT("1F");
+		if (MapKey.StartsWith(TEXT("arena"))) return Level == TEXT("300") || Level == TEXT("300S") ? TEXT("300 LV · SUITES") : Level + TEXT(" LV");
+		if (MapKey.StartsWith(TEXT("stadium"))) return Level == TEXT("L3") || Level == TEXT("L4") ? TEXT("BOXES") : TEXT("LEVEL ") + Level.RightChop(1);
+		return Level;
+	};
+	for (const auto& V : O->GetArrayField(TEXT("blocks")))
+	{
+		const auto Bo = V->AsObject();
+		FBlock Block;
+		Block.Name = Bo->GetStringField(TEXT("n"));
+		Block.Level = Bo->GetStringField(TEXT("lv"));
+		const auto& C = Bo->GetArrayField(TEXT("c"));
+		Block.Centre = FVector2f(float(C[0]->AsNumber()), float(C[1]->AsNumber()));
+		for (const auto& P : Bo->GetArrayField(TEXT("p")))
 		{
-			const TSharedPtr<FJsonObject> Bo = V->AsObject();
-			FBlock Blk;
-			Blk.Name = Bo->GetStringField(TEXT("n"));
-			Blk.Level = Bo->GetStringField(TEXT("lv"));
-			const TArray<TSharedPtr<FJsonValue>>& C = Bo->GetArrayField(TEXT("c"));
-			Blk.Centre = FVector2f(float(C[0]->AsNumber()), float(C[1]->AsNumber()));
-			for (const TSharedPtr<FJsonValue>& P : Bo->GetArrayField(TEXT("p")))
-			{
-				FPoly Poly;
-				Poly.Pts = Ring(P->AsArray());
-				Poly.Tris = Triangulate(Poly.Pts);
-				for (const FVector2f& Q : Poly.Pts) { M.Min = FVector2f::Min(M.Min, Q); M.Max = FVector2f::Max(M.Max, Q); }
-				Blk.Polys.Add(MoveTemp(Poly));
-			}
-			Out.Add(MoveTemp(Blk));
+			FPoly Poly;
+			Poly.Pts = Ring(P->AsArray());
+			Poly.Tris = Triangulate(Poly.Pts);
+			Expand(Poly.Pts);
+			Block.Polys.Add(MoveTemp(Poly));
 		}
-		M.Min -= FVector2f(3, 3);
-		M.Max += FVector2f(3, 3);
-		M.bLoaded = true;
-		return Out;
-	}();
-	return B;
-}
-
-int32 SS2CDomeMap::FloorOf(const FString& Block)
-{
-	for (const FBlock& B : Blocks())
-	{
-		if (B.Name != Block) continue;
-		return B.Level == TEXT("C") ? 1 : (B.Level == TEXT("D") || B.Level == TEXT("E")) ? 2 : 0;
+		M->LevelByBlock.Add(Block.Name, M->Floors.AddUnique(FloorLabel(Block.Level)));
+		M->Blocks.Add(MoveTemp(Block));
 	}
-	return -1;
+	if (M->Blocks.IsEmpty()) return nullptr;
+	M->Min -= FVector2f(3, 3);
+	M->Max += FVector2f(3, 3);
+	Cache.Add(MapKey, M);
+	return M;
 }
 
-void SS2CDomeMap::Construct(const FArguments& Args)
+void SS2CVenueMap::SetMapKey(const FString& MapKey)
+{
+	if (Key == MapKey) return;
+	Key = MapKey;
+	Map = LoadMap(Key);
+	Hover.Reset();
+	ResetZoom();
+	Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+bool SS2CVenueMap::HasMap() const { return Map.IsValid(); }
+
+const TArray<FString>& SS2CVenueMap::Floors() const
+{
+	static const TArray<FString> Empty;
+	return Map ? Map->Floors : Empty;
+}
+
+int32 SS2CVenueMap::FloorOf(const FString& Block) const
+{
+	const int32* Index = Map ? Map->LevelByBlock.Find(Block) : nullptr;
+	return Index ? *Index : INDEX_NONE;
+}
+
+void SS2CVenueMap::Construct(const FArguments& Args)
 {
 	Selected = Args._Selected; Seat = Args._Seat; Floor = Args._Floor; OnPick = Args._OnPick;
+	IsBlockSelectable = Args._IsBlockSelectable;
 	SetClipping(EWidgetClipping::ClipToBounds);
-	Blocks();
 }
 
-FVector2D SS2CDomeMap::ToLocal(const FVector2f& D, const FVector2D& Size) const
+FVector2D SS2CVenueMap::ToLocal(const FVector2f& D, const FVector2D& Size) const
 {
-	const FMapData& M = Map();
+	const FMapData& M = *Map;
 	const FVector2f Span = M.Max - M.Min;
 	const double S = FMath::Min((Size.X - 16) / Span.X, (Size.Y - 16) / Span.Y);
 	const FVector2D Off((Size.X - Span.X * S) / 2, (Size.Y - Span.Y * S) / 2);
@@ -333,9 +359,9 @@ FVector2D SS2CDomeMap::ToLocal(const FVector2f& D, const FVector2D& Size) const
 	return Pan + Base * K;
 }
 
-FVector2D SS2CDomeMap::ToData(const FVector2D& L, const FVector2D& Size) const
+FVector2D SS2CVenueMap::ToData(const FVector2D& L, const FVector2D& Size) const
 {
-	const FMapData& M = Map();
+	const FMapData& M = *Map;
 	const FVector2f Span = M.Max - M.Min;
 	const double S = FMath::Min((Size.X - 16) / Span.X, (Size.Y - 16) / Span.Y);
 	const FVector2D Off((Size.X - Span.X * S) / 2, (Size.Y - Span.Y * S) / 2);
@@ -343,20 +369,20 @@ FVector2D SS2CDomeMap::ToData(const FVector2D& L, const FVector2D& Size) const
 	return (Base - Off) / S + FVector2D(M.Min.X, M.Min.Y);
 }
 
-FString SS2CDomeMap::HitBlock(const FVector2D& L, const FVector2D& Size) const
+FString SS2CVenueMap::HitBlock(const FVector2D& L, const FVector2D& Size) const
 {
+	if (!Map || Size.X <= 16 || Size.Y <= 16) return FString();
 	const FVector2D D = ToData(L, Size);
 	const int32 F = Floor.Get();
-	for (const FBlock& B : Blocks())
+	for (const FBlock& B : Map->Blocks)
 	{
-		const int32 BF = B.Level == TEXT("C") ? 1 : (B.Level == TEXT("D") || B.Level == TEXT("E")) ? 2 : (B.Level == TEXT("S") ? -1 : 0);
-		if (BF != F) continue;
+		if (FloorOf(B.Name) != F || (IsBlockSelectable.IsBound() && !IsBlockSelectable.Execute(B.Name))) continue;
 		for (const FPoly& P : B.Polys) if (Inside(P.Pts, FVector2f(D))) return B.Name;
 	}
 	return FString();
 }
 
-void SS2CDomeMap::Zoom(float Factor, FVector2D About)
+void SS2CVenueMap::Zoom(float Factor, FVector2D About)
 {
 	const float NewK = FMath::Clamp(K * Factor, 1.f, 6.f);
 	Pan = About - (About - Pan) * (NewK / K);
@@ -366,7 +392,7 @@ void SS2CDomeMap::Zoom(float Factor, FVector2D About)
 	Pan.Y = FMath::Clamp(Pan.Y, LastSize.Y - LastSize.Y * K, 0.0);
 }
 
-FReply SS2CDomeMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& E)
+FReply SS2CVenueMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& E)
 {
 	if (E.GetEffectingButton() != EKeys::LeftMouseButton) return FReply::Unhandled();
 	bDown = true; bMoved = false;
@@ -375,7 +401,7 @@ FReply SS2CDomeMap::OnMouseButtonDown(const FGeometry& G, const FPointerEvent& E
 	return FReply::Handled().CaptureMouse(SharedThis(this));
 }
 
-FReply SS2CDomeMap::OnMouseMove(const FGeometry& G, const FPointerEvent& E)
+FReply SS2CVenueMap::OnMouseMove(const FGeometry& G, const FPointerEvent& E)
 {
 	const FVector2D L = G.AbsoluteToLocal(E.GetScreenSpacePosition());
 	LastSize = G.GetLocalSize();
@@ -391,7 +417,7 @@ FReply SS2CDomeMap::OnMouseMove(const FGeometry& G, const FPointerEvent& E)
 	return FReply::Unhandled();
 }
 
-FReply SS2CDomeMap::OnMouseButtonUp(const FGeometry& G, const FPointerEvent& E)
+FReply SS2CVenueMap::OnMouseButtonUp(const FGeometry& G, const FPointerEvent& E)
 {
 	if (!bDown) return FReply::Unhandled();
 	bDown = false;
@@ -403,31 +429,31 @@ FReply SS2CDomeMap::OnMouseButtonUp(const FGeometry& G, const FPointerEvent& E)
 	return FReply::Handled().ReleaseMouseCapture();
 }
 
-FReply SS2CDomeMap::OnMouseWheel(const FGeometry& G, const FPointerEvent& E)
+FReply SS2CVenueMap::OnMouseWheel(const FGeometry& G, const FPointerEvent& E)
 {
 	LastSize = G.GetLocalSize();
 	Zoom(FMath::Exp(E.GetWheelDelta() * .18f), G.AbsoluteToLocal(E.GetScreenSpacePosition()));
 	return FReply::Handled();
 }
 
-FReply SS2CDomeMap::OnMouseButtonDoubleClick(const FGeometry& G, const FPointerEvent& E)
+FReply SS2CVenueMap::OnMouseButtonDoubleClick(const FGeometry& G, const FPointerEvent& E)
 {
 	LastSize = G.GetLocalSize();
 	if (K > 1.f) ResetZoom(); else Zoom(2.5f, G.AbsoluteToLocal(E.GetScreenSpacePosition()));
 	return FReply::Handled();
 }
 
-FCursorReply SS2CDomeMap::OnCursorQuery(const FGeometry&, const FPointerEvent&) const
+FCursorReply SS2CVenueMap::OnCursorQuery(const FGeometry&, const FPointerEvent&) const
 {
 	return FCursorReply::Cursor(!Hover.IsEmpty() ? EMouseCursor::Hand : K > 1.f ? EMouseCursor::GrabHand : EMouseCursor::Default);
 }
 
-int32 SS2CDomeMap::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle&, bool) const
+int32 SS2CVenueMap::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle&, bool) const
 {
-	const FMapData& M = Map();
-	if (!M.bLoaded) return Layer;
 	const FVector2D Size = G.GetLocalSize();
-	const_cast<SS2CDomeMap*>(this)->LastSize = Size;
+	if (!Map || Size.X <= 16 || Size.Y <= 16) return Layer;
+	const FMapData& M = *Map;
+	const_cast<SS2CVenueMap*>(this)->LastSize = Size;
 	const FMapData& Span = M;
 	const double S = FMath::Min((Size.X - 16) / (Span.Max.X - Span.Min.X), (Size.Y - 16) / (Span.Max.Y - Span.Min.Y)) * K;   // px per metre
 	auto Local = [&](const TArray<FVector2f>& P) { TArray<FVector2D> L; for (const FVector2f& Q : P) L.Add(ToLocal(Q, Size)); return L; };
@@ -453,23 +479,23 @@ int32 SS2CDomeMap::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRe
 
 	const FString Sel = Selected.Get();
 	const int32 F = Floor.Get();
-	auto FloorOfLevel = [](const FString& Lv) { return Lv == TEXT("C") ? 1 : (Lv == TEXT("D") || Lv == TEXT("E")) ? 2 : Lv == TEXT("S") ? -1 : 0; };
 	const TSharedRef<FSlateFontMeasure> Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
 	TSet<FString> Named;
-	for (const FBlock& B : Blocks())
+	for (const FBlock& B : Map->Blocks)
 	{
-		if (FloorOfLevel(B.Level) != F) continue;
+		if (FloorOf(B.Name) != F) continue;
 		const bool bOn = B.Name == Sel, bHov = B.Name == Hover;
+		const bool bSellable = !IsBlockSelectable.IsBound() || IsBlockSelectable.Execute(B.Name);
 		for (const FPoly& P : B.Polys)
 		{
 			const TArray<FVector2D> L = Local(P.Pts);
-			FillPoly(Out, Layer + 3, G, L, P.Tris, bOn ? Srgb(0xFF9745, .9f) : bHov ? Srgb(0x4A4A52) : Srgb(0x26262B));
+			FillPoly(Out, Layer + 3, G, L, P.Tris, bOn ? Srgb(0xFF9745, .9f) : bHov ? Srgb(0x4A4A52) : Srgb(bSellable ? 0x26262B : 0x17171A));
 			Outline(L, bOn ? Srgb(0xFFD2B0) : Srgb(0x5C5C66), bOn ? .6 : .35, Layer + 4);
 		}
 	}
-	for (const FBlock& B : Blocks())
+	for (const FBlock& B : Map->Blocks)
 	{
-		if (FloorOfLevel(B.Level) != F || Named.Contains(B.Name)) continue;
+		if (FloorOf(B.Name) != F || Named.Contains(B.Name)) continue;
 		Named.Add(B.Name);
 		const bool bOn = B.Name == Sel;
 		const float Metres = B.Level == TEXT("C") ? 1.5f : B.Level == TEXT("G") ? 1.7f : 2.6f;
@@ -479,12 +505,9 @@ int32 SS2CDomeMap::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRe
 		const FVector2D C = ToLocal(B.Centre, Size) - Text / 2;
 		FSlateDrawElement::MakeText(Out, Layer + 5, G.ToPaintGeometry(FVector2f(Text), FSlateLayoutTransform(FVector2f(C))), B.Name, Font, ESlateDrawEffect::None, bOn ? FLinearColor::Black : Srgb(0xB9B9C2));
 	}
-	{
-		const FSlateFontInfo Font = Mono(float(4 * S), 0.f, 700);
-		const FVector2D Text = Measure->Measure(TEXT("STAGE"), Font);
-		const FVector2D C = ToLocal(FVector2f(0, -M.Dz + 28), Size) - Text / 2;
-		FSlateDrawElement::MakeText(Out, Layer + 5, G.ToPaintGeometry(FVector2f(Text), FSlateLayoutTransform(FVector2f(C))), FString(TEXT("STAGE")), Font, ESlateDrawEffect::None, FLinearColor::Black);
-	}
+	for (const FVector2f& Mast : M.Masts)
+		Disc(Out, Layer + 5, G, FVector2f(ToLocal(Mast, Size)), float(.9 * S), Srgb(0x0B0B0D), Srgb(0xFF9745), float(.35 * S));
+
 	const FVector2D St = Seat.Get();
 	if (!St.ContainsNaN() && FloorOf(Sel) == F)
 	{
