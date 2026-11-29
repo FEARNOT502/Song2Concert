@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -37,13 +38,84 @@ namespace
 	}
 }
 
-const S2C::FVenueCatalog& S2C::FVenueCatalog::Get()
+namespace
 {
-	static FVenueCatalog Catalog = [] { FVenueCatalog C; C.Load(); return C; }();
-	return Catalog;
+	TArray<S2C::FRoom> MakeRooms()
+	{
+		// docs/ue5/VENUE-PORT-HANDOFF.md: the maps and data keys each port wrote
+		struct FRow { const TCHAR* Venue; const TCHAR* Mode; const TCHAR* Label; const TCHAR* Map; const TCHAR* Seats; const TCHAR* MapKey; const TCHAR* View; };
+		static const FRow Table[] = {
+			{ TEXT("dome"), TEXT("general"), TEXT("GENERAL"), TEXT("TokyoDomeGeneral"), TEXT("dome-general"), TEXT("dome"), TEXT("") },
+			{ TEXT("dome"), TEXT("360"), TEXT("360"), TEXT("TokyoDome360"), TEXT("dome-360"), TEXT("dome-360"), TEXT("dome-360") },
+			{ TEXT("arena"), TEXT("general"), TEXT("GENERAL"), TEXT("Arena"), TEXT("arena"), TEXT("arena"), TEXT("arena") },
+			{ TEXT("arena"), TEXT("360"), TEXT("360"), TEXT("Arena360"), TEXT("arena-360"), TEXT("arena-360"), TEXT("arena-360") },
+			{ TEXT("stadium"), TEXT("general"), TEXT("GENERAL"), TEXT("Stadium"), TEXT("stadium"), TEXT("stadium"), TEXT("stadium") },
+			{ TEXT("stadium"), TEXT("360"), TEXT("360"), TEXT("Stadium360"), TEXT("stadium-360"), TEXT("stadium-360"), TEXT("stadium-360") },
+			{ TEXT("gymnastic-arena"), TEXT("general"), TEXT("GENERAL"), TEXT("KspoDome"), TEXT("kspo"), TEXT("kspo"), TEXT("kspo") },
+			{ TEXT("gymnastic-arena"), TEXT("360"), TEXT("360"), TEXT("KspoDome360"), TEXT("kspo-360"), TEXT("kspo-360"), TEXT("kspo-360") },
+			{ TEXT("theater"), TEXT("general"), TEXT("GENERAL"), TEXT("Theater"), TEXT("theater"), TEXT("theater"), TEXT("theater") },
+			{ TEXT("theater"), TEXT("op"), TEXT("OP"), TEXT("TheaterOp"), TEXT("theater-op"), TEXT("theater-op"), TEXT("theater-op") },
+			{ TEXT("club"), TEXT("general"), TEXT("GENERAL"), TEXT("Club"), TEXT(""), TEXT(""), TEXT("club") },
+		};
+		TArray<S2C::FRoom> Out;
+		for (const FRow& R : Table)
+		{
+			S2C::FRoom Room{ R.Venue, R.Mode, R.Label, R.Map, R.Seats, R.MapKey, R.View };
+			Room.bInBuild = FPackageName::DoesPackageExist(Room.MapPath());
+			Out.Add(Room);
+		}
+		return Out;
+	}
+
+	FString GCurrentMap = TEXT("TokyoDomeGeneral");
 }
 
-void S2C::FVenueCatalog::Load()
+const TArray<S2C::FRoom>& S2C::FVenueCatalog::Rooms()
+{
+	static const TArray<FRoom> List = MakeRooms();
+	return List;
+}
+
+const S2C::FRoom* S2C::FVenueCatalog::FindRoom(const FString& VenueId, const FString& Mode)
+{
+	return Rooms().FindByPredicate([&](const FRoom& R) { return R.VenueId == VenueId && R.Mode == Mode; });
+}
+
+const S2C::FRoom* S2C::FVenueCatalog::RoomForMap(const FString& MapName)
+{
+	return Rooms().FindByPredicate([&](const FRoom& R) { return R.Map == MapName; });
+}
+
+void S2C::FVenueCatalog::SetCurrentMap(const FString& MapName)
+{
+	if (RoomForMap(MapName)) GCurrentMap = MapName;
+	UE_LOG(LogSong2Concert, Log, TEXT("Venues: map %s, room %s %s"), *MapName, *Current().VenueId, *Current().Mode);
+}
+
+const S2C::FRoom& S2C::FVenueCatalog::Current()
+{
+	const FRoom* R = RoomForMap(GCurrentMap);
+	return R ? *R : Rooms()[0];
+}
+
+const S2C::FVenueCatalog& S2C::FVenueCatalog::Get()
+{
+	return For(Current());
+}
+
+const S2C::FVenueCatalog& S2C::FVenueCatalog::For(const FRoom& Room)
+{
+	static TMap<FString, TUniquePtr<FVenueCatalog>> Cache;
+	TUniquePtr<FVenueCatalog>& Slot = Cache.FindOrAdd(Room.Map);
+	if (!Slot)
+	{
+		Slot = MakeUnique<FVenueCatalog>();
+		Slot->Load(Room);
+	}
+	return *Slot;
+}
+
+void S2C::FVenueCatalog::Load(const FRoom& Room)
 {
 	if (const TSharedPtr<FJsonValue> V = ReadJson(TEXT("venues.json")))
 	{
@@ -69,49 +141,106 @@ void S2C::FVenueCatalog::Load()
 				double Wet = 62;
 				if ((*P)->TryGetNumberField(TEXT("wet"), Wet)) I.Wet = float(Wet);
 			}
-			I.bAvailable = I.Id == TEXT("dome");
+			I.bAvailable = Rooms().ContainsByPredicate([&](const FRoom& R) { return R.VenueId == I.Id && R.bInBuild; });
 			I.Floor = I.Id == TEXT("dome") ? TEXT("Seated floor") : TEXT("");
 			Venues.Add(I);
 		}
 	}
-	if (const TSharedPtr<FJsonValue> V = ReadJson(TEXT("dome-general-seats.json")))
+	auto Vec = [](const TSharedPtr<FJsonObject>& O, const TCHAR* Field, FVector& Out)
 	{
-		const TSharedPtr<FJsonObject> O = V->AsObject();
-		for (const TSharedPtr<FJsonValue>& B : O->GetArrayField(TEXT("blocks"))) Blocks.Add(B->AsString());
-		const TSharedPtr<FJsonObject> Seats = O->GetObjectField(TEXT("seats"));
-		for (const FString& Block : Blocks)
-		{
-			const TSharedPtr<FJsonObject>* RowsObj = nullptr;
-			if (!Seats->TryGetObjectField(Block, RowsObj)) continue;
-			TArray<TPair<int32, TArray<FSeat>>>& Out = Rows.Add(Block);
-			for (const auto& [RowKey, RowVal] : (*RowsObj)->Values)
-			{
-				TArray<FSeat> List;
-				for (const TSharedPtr<FJsonValue>& S : RowVal->AsArray())
-				{
-					const TArray<TSharedPtr<FJsonValue>>& A = S->AsArray();
-					FSeat Seat;
-					Seat.Num = int32(A[0]->AsNumber());
-					Seat.Web = FVector(A[1]->AsNumber(), A[2]->AsNumber(), A[3]->AsNumber());
-					Seat.Yaw = A[4]->AsNumber();
-					Seat.bStanding = A[5]->AsNumber() != 0;
-					List.Add(Seat);
-				}
-				Out.Add({ FCString::Atoi(*FString(*RowKey)), MoveTemp(List) });
-			}
-			Out.Sort([](const TPair<int32, TArray<FSeat>>& A, const TPair<int32, TArray<FSeat>>& B) { return A.Key < B.Key; });
-		}
 		const TArray<TSharedPtr<FJsonValue>>* T = nullptr;
-		if (O->TryGetArrayField(TEXT("stageTarget"), T) && T->Num() == 3) StageTarget = FVector((*T)[0]->AsNumber(), (*T)[1]->AsNumber(), (*T)[2]->AsNumber());
-		if (const TSharedPtr<FJsonObject>* E; O->TryGetObjectField(TEXT("eye"), E))
+		if (O->TryGetArrayField(Field, T) && T->Num() == 3) Out = FVector((*T)[0]->AsNumber(), (*T)[1]->AsNumber(), (*T)[2]->AsNumber());
+	};
+	auto DefaultSeat = [this](const TSharedPtr<FJsonObject>& O)
+	{
+		const TSharedPtr<FJsonObject>* D = nullptr;
+		if (!O->TryGetObjectField(TEXT("defaultSeat"), D)) return;
+		FString Block;
+		double Num = 0;
+		if (!(*D)->TryGetStringField(TEXT("block"), Block) || !(*D)->TryGetNumberField(TEXT("num"), Num)) return;
+		const TSharedPtr<FJsonValue> RowValue = (*D)->TryGetField(TEXT("row"));
+		if (!RowValue) return;
+		const FString RowText = RowValue->Type == EJson::Number ? FString::FromInt(int32(RowValue->AsNumber())) : RowValue->AsString();
+		int32 Row = FCString::Atoi(*RowText);
+		for (const auto& [Id, Name] : RowNames) if (Name == RowText) Row = Id;
+		DefaultBlock = Block;
+		DefaultRow = Row;
+		DefaultNum = int32(Num);
+	};
+	if (!Room.SeatsKey.IsEmpty())
+	{
+		if (const TSharedPtr<FJsonValue> V = ReadJson(Room.SeatsKey + TEXT("-seats.json")))
 		{
-			(*E)->TryGetNumberField(TEXT("sit"), Sit);
-			(*E)->TryGetNumberField(TEXT("stand"), Stand);
+			const TSharedPtr<FJsonObject> O = V->AsObject();
+			for (const TSharedPtr<FJsonValue>& B : O->GetArrayField(TEXT("blocks"))) Blocks.Add(B->AsString());
+			const TSharedPtr<FJsonObject> Seats = O->GetObjectField(TEXT("seats"));
+			TMap<FString, int32> NamedRows;
+			for (const FString& Block : Blocks)
+			{
+				const TSharedPtr<FJsonObject>* RowsObj = nullptr;
+				if (!Seats->TryGetObjectField(Block, RowsObj)) continue;
+				TArray<TPair<int32, TArray<FSeat>>>& Out = Rows.Add(Block);
+				for (const auto& [RowKey, RowVal] : (*RowsObj)->Values)
+				{
+					TArray<FSeat> List;
+					for (const TSharedPtr<FJsonValue>& S : RowVal->AsArray())
+					{
+						const TArray<TSharedPtr<FJsonValue>>& A = S->AsArray();
+						FSeat Seat;
+						Seat.Num = int32(A[0]->AsNumber());
+						Seat.Web = FVector(A[1]->AsNumber(), A[2]->AsNumber(), A[3]->AsNumber());
+						Seat.Yaw = A[4]->AsNumber();
+						Seat.bStanding = A[5]->AsNumber() != 0;
+						List.Add(Seat);
+					}
+					// a named row (the theater's "OP 1", "FAMILY") gets a key after every numbered one
+					const FString Key(*RowKey);
+					int32 Row = FCString::Atoi(*Key);
+					if (!Key.IsNumeric())
+					{
+						const int32* Known = NamedRows.Find(Key);
+						Row = Known ? *Known : NamedRows.Add(Key, 1000 + NamedRows.Num());
+						RowNames.Add(Row, Key);
+					}
+					Out.Add({ Row, MoveTemp(List) });
+				}
+				Out.Sort([](const TPair<int32, TArray<FSeat>>& A, const TPair<int32, TArray<FSeat>>& B) { return A.Key < B.Key; });
+			}
+			Vec(O, TEXT("stageTarget"), StageTarget);
+			if (const TSharedPtr<FJsonObject>* E; O->TryGetObjectField(TEXT("eye"), E))
+			{
+				(*E)->TryGetNumberField(TEXT("sit"), Sit);
+				(*E)->TryGetNumberField(TEXT("back"), Back);
+			}
 			Stand = 1.71;   // the user's standing eye (the web's 1.6), as the walk's
-			(*E)->TryGetNumberField(TEXT("back"), Back);
+			DefaultSeat(O);
 		}
 	}
-	UE_LOG(LogSong2Concert, Log, TEXT("Venues: %d rooms, dome %d blocks"), Venues.Num(), Blocks.Num());
+	if (!Room.ViewKey.IsEmpty())
+	{
+		if (const TSharedPtr<FJsonValue> V = ReadJson(Room.ViewKey + TEXT(".ue.json")))
+		{
+			const TSharedPtr<FJsonObject> O = V->AsObject();
+			Vec(O, TEXT("fohEye"), FohEye);
+			if (Blocks.IsEmpty()) Vec(O, TEXT("stageTarget"), StageTarget);
+			if (DefaultBlock == TEXT("FOH")) DefaultSeat(O);
+		}
+	}
+	// the dome's GENERAL: the web enters at A25 row 6 seat 4 (the map's camera, the crowd's empty place)
+	if (Room.SeatsKey == TEXT("dome-general") && DefaultBlock == TEXT("FOH")) { DefaultBlock = TEXT("A25"); DefaultRow = 6; DefaultNum = 4; }
+	UE_LOG(LogSong2Concert, Log, TEXT("Venues: %s %s (%s): %d blocks, default %s %d %d, FOH eye %s"), *Room.VenueId, *Room.Mode, *Room.Map,
+		Blocks.Num(), *DefaultBlock, DefaultRow, DefaultNum, *FohEye.ToCompactString());
+}
+
+FString S2C::FVenueCatalog::RowLabel(int32 Row) const
+{
+	const FString* Name = RowNames.Find(Row);
+	return Name ? *Name : FString::FromInt(Row);
+}
+
+FVector S2C::FVenueCatalog::FohEyeUE() const
+{
+	return FVector(FohEye.X * 100, FohEye.Z * 100, (FohEye.Y + (1.71 - 1.6)) * 100);
 }
 
 const S2C::FSeat* S2C::FVenueCatalog::Find(const FString& Block, int32 Row, int32 Num) const

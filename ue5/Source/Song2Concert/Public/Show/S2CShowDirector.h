@@ -220,6 +220,15 @@ private:
 	int32 AnalysisRate = 0, NextPart = -1;
 	bool bFanMapTried = false;
 	bool bWalkHome = false;
+	bool bStartPlaced = false;
+	/** The listener's first place on this map: the seat the venue picker sent (?S2CSeat=), else the room's default seat,
+	 *  else FOH; and the song carries on if it was playing when the picker changed the map (?S2CResume). */
+	void PlaceStart();
+	/** A fixture part's bank in the venue's instanced meshes: the dome's name if that mesh sits at the fixtures, else
+	 *  the mesh of Near.Num() * Stride instances that does (each venue's GLB names its meshes in its own order). */
+	static UInstancedStaticMeshComponent* FindFixtureBank(const TMap<FName, UInstancedStaticMeshComponent*>& Meshes, const TCHAR* Name,
+		const TArray<FVector>& Near, int32 Stride, double MaxCm, bool bSearch, TSet<const UInstancedStaticMeshComponent*>& Taken);
+	TSet<const UInstancedStaticMeshComponent*> BankTaken;
 	FString PendingLoad;
 	int32 SeenLoadSerial = 0;
 	float SmoothedDt = 1.f / 60.f;

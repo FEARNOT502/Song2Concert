@@ -16,6 +16,7 @@
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
 #include "Engine/World.h"
+#include "Kismet/GameplayStatics.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
@@ -158,6 +159,8 @@ AS2CShowDirector::AS2CShowDirector()
 void AS2CShowDirector::BeginPlay()
 {
 	Super::BeginPlay();
+	// which room this map is (the venue picker's catalog, the FOH, the seats) before the HUD reads it
+	S2C::FVenueCatalog::SetCurrentMap(UGameplayStatics::GetCurrentLevelName(this, true));
 	if (Palette.Num() < 4) Palette = { Hex(0xFF9745), Hex(0xC86BFF), Hex(0x7FB8FF), Hex(0xFFD08A) };
 	TargetPalette = Palette;
 	// -S2CPreview=<seconds>: run the show as if a song were playing from there (captures, tests)
@@ -198,13 +201,6 @@ void AS2CShowDirector::BeginPlay()
 	{
 		S2C::ToggleHudPanel(Hud, Panel == TEXT("library") ? S2C::EHudPanel::Library : Panel == TEXT("venue") ? S2C::EHudPanel::Venue : S2C::EHudPanel::Help);
 	}
-	FString SeatArg;
-	if (FParse::Value(FCommandLine::Get(), TEXT("S2CSeat="), SeatArg))   // -S2CSeat=A12-3-7
-	{
-		TArray<FString> P;
-		SeatArg.ParseIntoArray(P, TEXT("-"));
-		if (P.Num() == 3) MoveToSeat(P[0], FCString::Atoi(*P[1]), FCString::Atoi(*P[2]));
-	}
 	if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem()))
 	{
 		Audio->OnPlaybackError.AddDynamic(this, &AS2CShowDirector::HandleAudioError);
@@ -223,6 +219,30 @@ void AS2CShowDirector::BeginPlay()
 		AudioSubsystem() ? TEXT("found") : TEXT("not built yet"));
 }
 
+void AS2CShowDirector::PlaceStart()
+{
+	// the seat: the picker's ?S2CSeat=<block>-<row>-<num> (or FOH), else -S2CSeat= on the command line, else the room's
+	FString SeatArg;
+	if (const TCHAR* Option = GetWorld()->URL.GetOption(TEXT("S2CSeat="), nullptr)) SeatArg = Option;
+	else FParse::Value(FCommandLine::Get(), TEXT("S2CSeat="), SeatArg);   // -S2CSeat=A12-3-7
+	const S2C::FVenueCatalog& Venues = S2C::FVenueCatalog::Get();
+	bool bPlaced = false;
+	if (SeatArg == TEXT("FOH")) bPlaced = MoveToFoh();
+	else if (!SeatArg.IsEmpty())
+	{
+		TArray<FString> P;
+		SeatArg.ParseIntoArray(P, TEXT("-"));
+		if (P.Num() == 3) bPlaced = MoveToSeat(P[0], FCString::Atoi(*P[1]), FCString::Atoi(*P[2]));
+	}
+	if (!bPlaced) bPlaced = MoveToSeat(Venues.DefaultBlock, Venues.DefaultRow, Venues.DefaultNum);   // "FOH" goes to MoveToFoh
+	if (!bPlaced) UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: no start place (seat '%s'), the map's camera stays"), *SeatArg);
+	// the song the picker paused to change the map carries on from where it was
+	if (GetWorld()->URL.HasOption(TEXT("S2CResume")))
+	{
+		if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem())) Audio->Play();
+	}
+}
+
 void AS2CShowDirector::RestoreSeatCrowd()
 {
 	for (const FHiddenInstance& H : HiddenAtSeat)
@@ -237,8 +257,9 @@ bool AS2CShowDirector::MoveToFoh()
 	APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	AActor* Camera = PC ? PC->GetViewTarget() : nullptr;
 	if (!Camera) return false;
-	// dome.js buildDome: eye = (0, 1.6 + 1.0, 122) web metres (the standing eye here the user's 1.71 m), looking at the stage
-	const FVector Eye(0.0, 12200.0, 271.0);
+	// the web's camera at FOH (dome.js buildDome: (0, 1.6 + 1.0, 122) m; the other rooms' <key>.ue.json fohEye),
+	// the standing eye raised to the user's 1.71 m, looking at the stage
+	const FVector Eye = S2C::FVenueCatalog::Get().FohEyeUE();
 	const FVector Target = S2C::FVenueCatalog::Get().StageTargetUE();
 	Camera->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
 	Walk.Home(Eye, Target, 171.f);
@@ -618,11 +639,13 @@ void AS2CShowDirector::FindRig()
 			if (auto* Volume = A->FindComponentByClass<ULocalFogVolumeComponent>()) LocalHaze.Add(Volume);
 		}
 	}
+	BankTaken.Reset();
 	for (FBeamSet& Set : Beams) BindFixtureParts(Set, FixtureMeshes);
 
 	// blinders and strobes (create_dome_show.py): the wide beams and flares on Show_Flash, the lamp faces in the venue's
 	// instanced meshes (concert-production.js flashUnits), a real light per unit
 	TArray<UInstancedStaticMeshComponent*> FlashFlares;
+	TSet<const UInstancedStaticMeshComponent*> FacesTaken;
 	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
 	{
 		if (!It->ActorHasTag(TEXT("S2C.Flash"))) continue;
@@ -636,7 +659,11 @@ void AS2CShowDirector::FindRig()
 			FFlashBank Bank;
 			Bank.bBlinder = bBlinder;
 			Bank.Beam = Ism;
-			Bank.Face = FixtureMeshes.FindRef(bBlinder ? TEXT("I_DG1_47") : TEXT("I_DG1_49"));
+			// the lamp faces: the dome's mesh, else the venue's instanced mesh of one face per unit at the units
+			TArray<FVector> Units;
+			for (int32 I = 0; I < Ism->GetInstanceCount(); ++I) { FTransform T; Ism->GetInstanceTransform(I, T, true); Units.Add(T.GetLocation()); }
+			Bank.Face = FindFixtureBank(FixtureMeshes, bBlinder ? TEXT("I_DG1_47") : TEXT("I_DG1_49"), Units, 1, 150, true, FacesTaken);
+			if (!Bank.Face) UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: %s faces not found among the venue's meshes"), bBlinder ? TEXT("blinder") : TEXT("strobe"));
 			Bank.Level.SetNumZeroed(Ism->GetInstanceCount());
 			Flashes.Add(Bank);
 		}
@@ -714,6 +741,11 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 			Walk.OnSeatChange = [this](int32 Seat, bool bSitting) { HandleWalkSeat(Seat, bSitting); };
 			Walk.OnHome = [this] { if (HomeBlock == TEXT("FOH")) MoveToFoh(); else MoveToSeat(HomeBlock, HomeRow, HomeNum); };
 		}
+		if (Camera && !bStartPlaced)
+		{
+			bStartPlaced = true;
+			PlaceStart();
+		}
 		if (Camera && !bWalkHome)
 		{
 			Walk.Home(Camera->GetActorLocation(), Camera->GetActorLocation() + Camera->GetActorForwardVector() * 1000.0, 120.f);
@@ -747,7 +779,7 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 			St.ToNext = ToNext;
 			St.Beat = Music.Phase;
 			St.HitT = Playback.bPlaying ? SceneTime - HitAt : 1e9;
-			for (const S2C::FVenueInfo& V : S2C::FVenueCatalog::Get().Venues) if (V.Id == TEXT("dome")) St.Venue = &V;
+			for (const S2C::FVenueInfo& V : S2C::FVenueCatalog::Get().Venues) if (V.Id == S2C::FVenueCatalog::Current().VenueId) St.Venue = &V;
 			St.Pcm = &AnalysisPcm;
 			St.PcmRate = AnalysisRate;
 			FohScreens.Update(SceneTime, Camera->GetActorLocation(), St);

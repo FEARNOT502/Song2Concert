@@ -35,15 +35,57 @@ int32 FloorGroup(EFixture Kind, bool bTip)
 }
 }
 
+UInstancedStaticMeshComponent* AS2CShowDirector::FindFixtureBank(const TMap<FName, UInstancedStaticMeshComponent*>& Meshes, const TCHAR* Name,
+	const TArray<FVector>& Near, int32 Stride, double MaxCm, bool bSearch, TSet<const UInstancedStaticMeshComponent*>& Taken)
+{
+	const int32 Want = Near.Num() * Stride;
+	// how far the farthest fixture is from the bank's nearest instance (negative: not this bank)
+	const auto Fit = [&](const UInstancedStaticMeshComponent* Ism) -> double
+	{
+		if (!Ism || Want == 0 || Taken.Contains(Ism) || Ism->GetInstanceCount() != Want) return -1;
+		TArray<FVector> At;
+		At.Reserve(Want);
+		for (int32 I = 0; I < Want; ++I) { FTransform T; Ism->GetInstanceTransform(I, T, true); At.Add(T.GetLocation()); }
+		double Worst = 0;
+		for (const FVector& P : Near)
+		{
+			double Best = TNumericLimits<double>::Max();
+			for (const FVector& Q : At) Best = FMath::Min(Best, FVector::DistSquared(P, Q));
+			Worst = FMath::Max(Worst, Best);
+		}
+		Worst = FMath::Sqrt(Worst);
+		return Worst <= MaxCm ? Worst : -1;
+	};
+	UInstancedStaticMeshComponent* Found = nullptr;
+	if (UInstancedStaticMeshComponent* Named = Name ? Meshes.FindRef(FName(Name)) : nullptr; Named && Fit(Named) >= 0) Found = Named;
+	if (!Found && bSearch)
+	{
+		double BestFit = TNumericLimits<double>::Max();
+		for (const auto& [Key, Ism] : Meshes)
+		{
+			const double F = Fit(Ism);
+			if (F >= 0 && F < BestFit) { BestFit = F; Found = Ism; }
+		}
+	}
+	if (Found) Taken.Add(Found);
+	return Found;
+}
+
 void AS2CShowDirector::BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes)
 {
 	const FBankLayout* Layout = Algo::FindByPredicate(Layouts, [&](const FBankLayout& Item) { return Set.Kind == Item.Prefix; });
 	if (!Layout) return;
-	const auto Find = [&](const TCHAR* Name) { return Meshes.FindRef(FName(Name)); };
+	TSet<const UInstancedStaticMeshComponent*>& Taken = BankTaken;   // a bank serves one fixture kind (FindRig resets it)
+	const TArray<FVector> Emitters = Set.Origin;
+	// the dome's names, checked against where the fixtures are; the lens and the first head searched for elsewhere
+	const auto Find = [&](const TCHAR* Name, int32 Stride = 1, double MaxCm = 250, bool bSearch = false)
+	{ return FindFixtureBank(Meshes, Name, Emitters, Stride, MaxCm, bSearch, Taken); };
 	const int32 N = Set.Origin.Num();
 	const bool bStand = Layout->Kind == EFixture::Stand;
-	const UInstancedStaticMeshComponent* HeadBank = Find(Layout->FirstHead);
-	const UInstancedStaticMeshComponent* LensBank = Find(Layout->Lens);
+	UInstancedStaticMeshComponent* const HeadBank = Find(Layout->FirstHead, 1, 250, !bStand);
+	UInstancedStaticMeshComponent* const LensBank = Find(Layout->Lens, Layout->LensStride, 80, !bStand);
+	if (HeadBank) Taken.Remove(HeadBank);   // AddPart takes them below, in its own order
+	if (LensBank) Taken.Remove(LensBank);
 	const bool bHasExport = HeadBank && HeadBank->GetInstanceCount() == N && LensBank
 		&& LensBank->GetInstanceCount() == N * Layout->LensStride;
 
@@ -58,7 +100,8 @@ void AS2CShowDirector::BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstan
 		S.Stage = Stage;
 		P.RestLens = Set.Origin[I];
 		S.HomeAim = Set.Dir[I];
-		S.bFloor = !bStand && P.RestLens.Z < 450;
+		// on the deck or the floor, aiming up (a low truss, as a club's at 2.8 m, aims down)
+		S.bFloor = !bStand && P.RestLens.Z < 450 && Set.Dir[I].Z > -.2;
 		P.HeadPivot = P.RestLens;
 		S.Mount = P.RestLens;
 		if (bHasExport)
@@ -128,6 +171,7 @@ void AS2CShowDirector::BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstan
 	const auto AddPart = [&](UInstancedStaticMeshComponent* Source, EFixturePart Type, int32 Stride)
 	{
 		if (!Source || Source->GetInstanceCount() != N * Stride) return;
+		Taken.Add(Source);
 		auto* Moving = NewObject<UInstancedStaticMeshComponent>(this);
 		AddInstanceComponent(Moving);
 		Moving->SetMobility(EComponentMobility::Movable);
@@ -161,7 +205,7 @@ void AS2CShowDirector::BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstan
 	if (bStand)
 	{
 		AddPart(Find(TEXT("I_Mesh_135")), EFixturePart::Yoke, 1);
-		AddPart(Find(Layout->FirstHead), EFixturePart::Head, 1);
+		AddPart(HeadBank, EFixturePart::Head, 1);
 	}
 	else
 	{
@@ -171,10 +215,10 @@ void AS2CShowDirector::BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstan
 		{
 			AddPart(Find(*FString::Printf(TEXT("I_%s_%s_%d"), Layout->Prefix,
 				Layout->Kind == EFixture::Par ? TEXT("base") : TEXT("yoke"), I)), EFixturePart::Yoke, 1);
-			AddPart(Find(*FString::Printf(TEXT("I_%s_head_%d"), Layout->Prefix, I)), EFixturePart::Head, 1);
+			AddPart(I == 1 ? HeadBank : Find(*FString::Printf(TEXT("I_%s_head_%d"), Layout->Prefix, I)), EFixturePart::Head, 1);
 		}
 	}
-	AddPart(Find(Layout->Lens), EFixturePart::Lens, Layout->LensStride);
+	AddPart(LensBank, EFixturePart::Lens, Layout->LensStride);
 	UE_LOG(LogSong2Concert, Display, TEXT("Beam parts %s: %d emitters, %d movable banks"), *Set.Kind.ToString(), N, Set.Parts.Num());
 }
 

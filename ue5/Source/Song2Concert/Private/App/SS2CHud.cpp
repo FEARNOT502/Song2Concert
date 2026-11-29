@@ -24,6 +24,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/InputSettings.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
 #include "Show/S2CShowDirector.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboBox.h"
@@ -189,7 +190,9 @@ public:
 			L->OnQueueChanged.AddSP(this, &SS2CHud::RebuildQueue);
 		}
 		const S2C::FVenueCatalog& V = S2C::FVenueCatalog::Get();
-		for (int32 I = 0; I < V.Venues.Num(); ++I) if (V.Venues[I].Id == TEXT("dome")) SelVenue = CurVenue = I;
+		const S2C::FRoom& Room = S2C::FVenueCatalog::Current();
+		for (int32 I = 0; I < V.Venues.Num(); ++I) if (V.Venues[I].Id == Room.VenueId) SelVenue = CurVenue = I;
+		SelMode = CurMode = FMath::Max(0, ModesOf(Room.VenueId).IndexOfByPredicate([&](const S2C::FRoom* R) { return R->Map == Room.Map; }));
 		FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));   // album art decodes off the game thread
 		ChildSlot
 		[
@@ -215,7 +218,7 @@ public:
 	void Toggle(EHudPanel P)
 	{
 		Open = Open == P ? EHudPanel::None : P;
-		if (Open == EHudPanel::Venue) { SelVenue = CurVenue; SyncSeatSelection(); }
+		if (Open == EHudPanel::Venue) { SelVenue = CurVenue; SelMode = CurMode; SyncSeatSelection(); }
 		Draft.Reset();
 		Added.Reset();
 		if (Open == EHudPanel::Library)
@@ -391,7 +394,7 @@ private:
 							+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
 							[ Line(MakeAttributeLambda([this] { return Director.IsValid() ? FText::FromString(Director->SeatBlock) : FText::GetEmpty(); }), Mono(11, 150), Accent) ]
 							+ SHorizontalBox::Slot().AutoWidth()
-							[ Line(MakeAttributeLambda([this] { return !Director.IsValid() ? FText::GetEmpty() : AtFoh() ? T(TEXT("ARENA")) : FText::FromString(FString::Printf(TEXT("ROW %d · SEAT %d"), Director->SeatRow, Director->SeatNum)); }),
+							[ Line(MakeAttributeLambda([this] { return !Director.IsValid() ? FText::GetEmpty() : AtFoh() ? T(TEXT("ARENA")) : FText::FromString(FString::Printf(TEXT("ROW %s · SEAT %d"), *S2C::FVenueCatalog::Get().RowLabel(Director->SeatRow), Director->SeatNum)); }),
 								Mono(11, 150), Pick(H, FLinearColor::White, S2CUi::N300())) ]
 						];
 				})
@@ -1194,6 +1197,42 @@ private:
 
 	// ------------------------------------------------------------------------------------------ venue picker
 	int32 SelVenue = 0, CurVenue = 0, MapFloor = 0;
+	int32 SelMode = 0, CurMode = 0;   // the venue's modes in the room table's order: GENERAL, then 360 / OP
+	FString BlocksFor;                 // the room whose blocks BlockOptions holds
+
+	static TArray<const S2C::FRoom*> ModesOf(const FString& VenueId)
+	{
+		TArray<const S2C::FRoom*> Out;
+		for (const S2C::FRoom& R : S2C::FVenueCatalog::Rooms()) if (R.VenueId == VenueId) Out.Add(&R);
+		return Out;
+	}
+	const S2C::FVenueInfo* SelInfo() const
+	{
+		const auto& Vs = S2C::FVenueCatalog::Get().Venues;
+		return Vs.IsValidIndex(SelVenue) ? &Vs[SelVenue] : nullptr;
+	}
+	/** The room the picker shows: the chosen venue in the chosen mode. */
+	const S2C::FRoom* SelRoom() const
+	{
+		const S2C::FVenueInfo* I = SelInfo();
+		if (!I) return nullptr;
+		const TArray<const S2C::FRoom*> Modes = ModesOf(I->Id);
+		return Modes.IsValidIndex(SelMode) ? Modes[SelMode] : nullptr;
+	}
+	bool SelIsCurrent() const { const S2C::FRoom* R = SelRoom(); return R && R->Map == S2C::FVenueCatalog::Current().Map; }
+	const S2C::FVenueCatalog& SelCatalog() const { const S2C::FRoom* R = SelRoom(); return R ? S2C::FVenueCatalog::For(*R) : S2C::FVenueCatalog::Get(); }
+	bool SelIsDome() const { const S2C::FRoom* R = SelRoom(); return R && R->MapKey == TEXT("dome"); }   // the block map is the dome's GENERAL plan
+
+	/** Another room: pause the song, open that map with the chosen seat (the director there resumes the song). */
+	void TravelTo(const S2C::FRoom& Room, const FString& Seat)
+	{
+		APlayerController* PC = Director.IsValid() && Director->GetWorld() ? Director->GetWorld()->GetFirstPlayerController() : nullptr;
+		if (!PC) return;
+		FString Options = TEXT("S2CSeat=") + Seat;
+		if (US2CAudioSubsystem* A = Audio(); A && A->GetPlaybackState().bPlaying) { A->Pause(); Options += TEXT("?S2CResume"); }
+		UE_LOG(LogTemp, Log, TEXT("Venue picker: %s (%s %s) ?%s"), *Room.MapPath(), *Room.VenueId, *Room.Mode, *Options);
+		UGameplayStatics::OpenLevel(PC, FName(*Room.MapPath()), true, Options);
+	}
 	TSharedPtr<SS2CDomeMap> DomeMap;
 	TArray<TSharedPtr<FOption>> BlockOptions, RowOptions, SeatOptions;
 	TSharedPtr<FOption> SelBlock, SelRow, SelSeat;
@@ -1201,7 +1240,7 @@ private:
 
 	void FillRows(int32 KeepRow, int32 KeepSeat)
 	{
-		const S2C::FVenueCatalog& V = S2C::FVenueCatalog::Get();
+		const S2C::FVenueCatalog& V = SelCatalog();
 		RowOptions.Reset();
 		SelRow.Reset();
 		if (SelBlock)
@@ -1210,7 +1249,7 @@ private:
 			{
 				for (const auto& [Row, Seats] : *Rows)
 				{
-					TSharedPtr<FOption> O = MakeShared<FOption>(FOption{ FString::FromInt(Row), Row });
+					TSharedPtr<FOption> O = MakeShared<FOption>(FOption{ V.RowLabel(Row), Row });
 					RowOptions.Add(O);
 					if (Row == KeepRow) SelRow = O;
 				}
@@ -1223,7 +1262,7 @@ private:
 
 	void FillSeats(int32 Keep)
 	{
-		const S2C::FVenueCatalog& V = S2C::FVenueCatalog::Get();
+		const S2C::FVenueCatalog& V = SelCatalog();
 		SeatOptions.Reset();
 		SelSeat.Reset();
 		if (SelBlock && SelRow)
@@ -1248,7 +1287,10 @@ private:
 
 	void SyncSeatSelection()
 	{
-		const S2C::FVenueCatalog& V = S2C::FVenueCatalog::Get();
+		const S2C::FVenueCatalog& V = SelCatalog();
+		const S2C::FRoom* Room = SelRoom();
+		const FString RoomMap = Room ? Room->Map : FString();
+		if (BlocksFor != RoomMap) { BlockOptions.Reset(); BlocksFor = RoomMap; }
 		if (BlockOptions.IsEmpty())
 		{
 			// Modals.jsx DOME_TIERS: the blocks under their floor's <optgroup>
@@ -1258,6 +1300,7 @@ private:
 			TSet<FString> Placed;
 			for (const auto& Tier : Tiers)
 			{
+				if (!Room || !Room->MapKey.StartsWith(TEXT("dome"))) break;   // the floors' groups are the dome's
 				TArray<FString> List;
 				for (const FString& B : V.Blocks) if (B.StartsWith(Tier[0], ESearchCase::CaseSensitive)) List.Add(B);
 				if (List.IsEmpty()) continue;
@@ -1266,16 +1309,18 @@ private:
 			}
 			for (const FString& B : V.Blocks) if (!Placed.Contains(B)) BlockOptions.Add(MakeShared<FOption>(FOption{ B, 0 }));
 		}
-		const FString Block = Director.IsValid() ? Director->SeatBlock : V.DefaultBlock;
+		const bool bHere = SelIsCurrent() && Director.IsValid();
+		const FString Block = bHere ? Director->SeatBlock : V.DefaultBlock;
 		SelBlock.Reset();
 		for (const TSharedPtr<FOption>& O : BlockOptions) if (O->Value >= 0 && O->Text == Block) SelBlock = O;
 		if (BlockCombo) { BlockCombo->RefreshOptions(); BlockCombo->SetSelectedItem(SelBlock); }
 		if (SelBlock) MapFloor = FMath::Max(0, SS2CDomeMap::FloorOf(SelBlock->Text));
-		FillRows(Director.IsValid() ? Director->SeatRow : V.DefaultRow, Director.IsValid() ? Director->SeatNum : V.DefaultNum);
+		FillRows(bHere ? Director->SeatRow : V.DefaultRow, bHere ? Director->SeatNum : V.DefaultNum);
 	}
 
 	bool SameSeat() const
 	{
+		if (!SelIsCurrent()) return false;
 		if (SelBlock && SelBlock->Text == TEXT("FOH")) return AtFoh();
 		return Director.IsValid() && SelBlock && SelRow && SelSeat && SelBlock->Text == Director->SeatBlock && SelRow->Value == Director->SeatRow && SelSeat->Value == Director->SeatNum;
 	}
@@ -1346,6 +1391,20 @@ private:
 			];
 	}
 
+	// one of the picker's mode cells (py-2, 10 px tracking 0.25em): the chosen one filled, a mode the build lacks dimmed
+	TSharedRef<SWidget> ModeButton(int32 Index)
+	{
+		auto Room = [this, Index]() -> const S2C::FRoom* { const S2C::FVenueInfo* I = SelInfo(); if (!I) return nullptr; const auto Modes = ModesOf(I->Id); return Modes.IsValidIndex(Index) ? Modes[Index] : nullptr; };
+		return Hoverable(Bare(), FMargin(0), [this, Index, Room] { const S2C::FRoom* R = Room(); if (R && R->bInBuild && SelMode != Index) { SelMode = Index; SyncSeatSelection(); } },
+			[this, Index, Room](TAttribute<bool> H) -> TSharedRef<SWidget>
+			{
+				return SNew(SBorder).Padding(FMargin(0, 8)).HAlign(HAlign_Center)
+					.BorderImage_Lambda([this, Index, Room, H] { const S2C::FRoom* R = Room(); return Fill(SelMode == Index && R ? White(.1f) : H.Get() && R && R->bInBuild ? White(.05f) : FLinearColor::Transparent); })
+					[ Line(MakeAttributeLambda([Room, Index] { const S2C::FRoom* R = Room(); return FText::FromString(R ? R->ModeLabel : Index ? FString(TEXT("360")) : FString(TEXT("GENERAL"))); }), Mono(10, 250),
+						MakeAttributeLambda([this, Index, Room] { const S2C::FRoom* R = Room(); return FSlateColor(R && R->bInBuild ? (SelMode == Index ? FLinearColor::White : S2CUi::N300()) : S2CUi::N500() * FLinearColor(1, 1, 1, .5f)); })) ];
+			});
+	}
+
 	TSharedRef<SWidget> VenuePanel()
 	{
 		const S2C::FVenueCatalog& V = S2C::FVenueCatalog::Get();
@@ -1359,7 +1418,7 @@ private:
 			// baseline, gap-3; under it the size bar (ml-4 mt-1.5 h-[3px])
 			List->AddSlot().AutoHeight().Padding(0, I ? 6.f : 0.f, 0, 0)
 			[
-				Hoverable(Bare(), FMargin(0), [this, I] { SelVenue = I; }, [this, I, &Info, Size](TAttribute<bool> H) -> TSharedRef<SWidget>
+				Hoverable(Bare(), FMargin(0), [this, I] { SelVenue = I; SelMode = I == CurVenue ? CurMode : 0; SyncSeatSelection(); }, [this, I, &Info, Size](TAttribute<bool> H) -> TSharedRef<SWidget>
 				{
 					return SNew(SBorder).Padding(FMargin(13, 11))
 						.BorderImage_Lambda([this, I, H] { return SelVenue == I ? Outline(Accent) : Outline(White(H.Get() ? .35f : .1f)); })
@@ -1389,9 +1448,10 @@ private:
 				})
 			];
 		}
-		auto Cur = [this]() -> const S2C::FVenueInfo* { const auto& Vs = S2C::FVenueCatalog::Get().Venues; return Vs.IsValidIndex(SelVenue) ? &Vs[SelVenue] : nullptr; };
-		auto Avail = [Cur] { const S2C::FVenueInfo* I = Cur(); return I && I->bAvailable; };
+		auto Cur = [this]() -> const S2C::FVenueInfo* { return SelInfo(); };
+		auto Avail = [this] { const S2C::FRoom* R = SelRoom(); return R && R->bInBuild; };
 		auto Shown = [Avail] { return Avail() ? EVisibility::Visible : EVisibility::Collapsed; };
+		auto DomeShown = [this, Avail] { return Avail() && SelIsDome() ? EVisibility::Visible : EVisibility::Collapsed; };
 		return SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()[ Header(TEXT("Choose a venue"), 26, FMargin(32, 20)) ]
 			+ SVerticalBox::Slot().FillHeight(1).Padding(FMargin(32))
@@ -1415,13 +1475,13 @@ private:
 									SNew(SOverlay)
 									+ SOverlay::Slot()
 									[ SAssignNew(DomeMap, SS2CDomeMap)
-										.Visibility_Lambda([Avail] { return Avail() ? EVisibility::Visible : EVisibility::Hidden; })
+										.Visibility_Lambda([this, Avail] { return Avail() && SelIsDome() ? EVisibility::Visible : EVisibility::Hidden; })
 										.Selected_Lambda([this] { return SelBlock ? SelBlock->Text : FString(); })
 										.Floor_Lambda([this] { return MapFloor; })
 										.Seat_Lambda([this]
 										{
 											if (SelBlock && SelRow && SelSeat)
-												if (const auto* Seat = S2C::FVenueCatalog::Get().Find(SelBlock->Text, SelRow->Value, SelSeat->Value))
+												if (const auto* Seat = SelCatalog().Find(SelBlock->Text, SelRow->Value, SelSeat->Value))
 													return FVector2D(Seat->Web.X, Seat->Web.Z);
 											return FVector2D(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
 										})
@@ -1432,7 +1492,7 @@ private:
 										}) ]
 									+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(8)
 									[
-										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(Shown)
+										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(DomeShown)
 										[
 											SNew(SHorizontalBox)
 											+ SHorizontalBox::Slot().AutoWidth()[ FloorButton(TEXT("1F"), 0) ]
@@ -1444,12 +1504,12 @@ private:
 									+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(8)
 									[
 										SNew(SBorder).Padding(FMargin(9, 5)).BorderImage(Outline(White(.15f), Srgb(0, .7f)))
-										.Visibility_Lambda([this, Avail] { return Avail() && DomeMap && !DomeMap->GetHover().IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+										.Visibility_Lambda([this, Avail] { return Avail() && SelIsDome() && DomeMap && !DomeMap->GetHover().IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 										[ Line(MakeAttributeLambda([this] { return FText::FromString(DomeMap ? DomeMap->GetHover() : FString()); }), Mono(10, 150), S2CUi::N300()) ]
 									]
 									+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(8)
 									[
-										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(Shown)
+										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(DomeShown)
 										[
 											SNew(SVerticalBox)
 											+ SVerticalBox::Slot().AutoHeight()[ ZoomButton(TEXT("+"), [this] { DomeMap->ZoomCentre(1.6f); }) ]
@@ -1480,11 +1540,8 @@ private:
 						SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f)))
 						[
 							SNew(SHorizontalBox)
-							+ SHorizontalBox::Slot().FillWidth(1)
-							[ SNew(SBorder).Padding(FMargin(0, 8)).HAlign(HAlign_Center).BorderImage(Fill(FLinearColor::Transparent))[ Line(T(TEXT("GENERAL")), Mono(10, 250), FLinearColor::White) ] ]
-							+ SHorizontalBox::Slot().FillWidth(1)
-							[ SNew(SBorder).Padding(FMargin(0, 8)).HAlign(HAlign_Center).BorderImage(Fill(FLinearColor::Transparent)).ToolTipText(T(TEXT("360 is not in UE yet")))
-								[ Line(T(TEXT("360")), Mono(10, 250), S2CUi::N500()) ] ]
+							+ SHorizontalBox::Slot().FillWidth(1)[ ModeButton(0) ]
+							+ SHorizontalBox::Slot().FillWidth(1)[ ModeButton(1) ]
 						]
 					]
 					// the seat (mt-4 border white/15 bg-white/[0.02] p-3)
@@ -1498,7 +1555,7 @@ private:
 								SNew(SHorizontalBox)
 								+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[ Line(T(TEXT("SEAT · BLOCK / ROW / NO.")), Mono(9, 200), Dim) ]
 								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-								[ Line(MakeAttributeLambda([this] { return FText::FromString(SelBlock && SelRow && SelSeat ? FString::Printf(TEXT("%s · ROW %d · SEAT %d"), *SelBlock->Text, SelRow->Value, SelSeat->Value)
+								[ Line(MakeAttributeLambda([this] { return FText::FromString(SelBlock && SelRow && SelSeat ? FString::Printf(TEXT("%s · ROW %s · SEAT %d"), *SelBlock->Text, *SelRow->Text, SelSeat->Value)
 									: SelBlock && SelBlock->Text == TEXT("FOH") ? FString(TEXT("FOH · ARENA")) : FString()); }), Mono(11, 0), Accent) ]
 							]
 							+ SVerticalBox::Slot().AutoHeight()
@@ -1537,7 +1594,13 @@ private:
 					[
 						Hoverable(Bare(), FMargin(0), [this]
 						{
-							if (Director.IsValid() && SelBlock && SelBlock->Text == TEXT("FOH")) { if (!SameSeat()) Director->MoveToFoh(); }
+							const S2C::FRoom* Room = SelRoom();
+							if (Room && Room->bInBuild && !SelIsCurrent())
+							{
+								const bool bFoh = !SelBlock || SelBlock->Text == TEXT("FOH") || !SelRow || !SelSeat;
+								TravelTo(*Room, bFoh ? FString(TEXT("FOH")) : FString::Printf(TEXT("%s-%d-%d"), *SelBlock->Text, SelRow->Value, SelSeat->Value));
+							}
+							else if (Director.IsValid() && SelBlock && SelBlock->Text == TEXT("FOH")) { if (!SameSeat()) Director->MoveToFoh(); }
 							else if (Director.IsValid() && SelBlock && SelRow && SelSeat && !SameSeat()) Director->MoveToSeat(SelBlock->Text, SelRow->Value, SelSeat->Value);
 							Open = EHudPanel::None;
 						}, [this, Avail](TAttribute<bool> H) -> TSharedRef<SWidget>
@@ -1558,7 +1621,7 @@ private:
 	TSharedRef<SWidget> HelpPanel()
 	{
 		const S2C::FVenueInfo* Dome = nullptr;
-		for (const auto& Venue : S2C::FVenueCatalog::Get().Venues) if (Venue.Id == TEXT("dome")) Dome = &Venue;
+		for (const auto& Venue : S2C::FVenueCatalog::Get().Venues) if (Venue.Id == S2C::FVenueCatalog::Current().VenueId) Dome = &Venue;
 		const FString Type = Dome ? Dome->Type.ToUpper() : FString(TEXT("DOME"));
 		const FString Params = Dome ? FString::Printf(TEXT("RT60 %s · DISTANCE %s · FIRST REFL. %s"), *Dome->Rt60, *Dome->Distance, *Dome->FirstReflection) : FString();
 		// the keys, as the UE app reads them (S2CShowDirector HandleKeys)
