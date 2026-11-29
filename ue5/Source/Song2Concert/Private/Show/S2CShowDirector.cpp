@@ -582,6 +582,16 @@ void AS2CShowDirector::BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshCo
 		Bank.Beam->GetInstanceTransform(I, T, true);
 		Origins.Add(T.GetLocation());
 	}
+	TArray<FVector> OtherOrigins;
+	for (const FFlashBank& Other : Flashes)
+	{
+		if (&Other == &Bank) continue;
+		for (int32 I = 0; I < Other.Level.Num(); ++I)
+		{
+			FTransform T;
+			if (Other.Beam->GetInstanceTransform(I, T, true)) OtherOrigins.Add(T.GetLocation());
+		}
+	}
 	UMaterialInterface* FlashFaceMaterial = nullptr;
 	TSet<int32> BoundUnits;
 	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
@@ -613,6 +623,13 @@ void AS2CShowDirector::BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshCo
 				{
 					const double Distance = FVector::DistSquared(Position, Origins[J]);
 					if (Distance < Best) { Best = Distance; Unit = J; }
+				}
+				// Existing authored face material does not encode its bank.
+				// Adjacent strobes and blinders can both fall within the matching radius.
+				if (!bTagged && !bLegacy && Unit != INDEX_NONE)
+				{
+					for (const FVector& Other : OtherOrigins)
+						if (FVector::DistSquared(Position, Other) < Best) { Unit = INDEX_NONE; break; }
 				}
 				Units.Add(Unit);
 				Matched += Unit != INDEX_NONE;
@@ -816,12 +833,12 @@ void AS2CShowDirector::FindRig()
 			Bank.bBlinder = bBlinder;
 			Bank.Beam = Ism;
 			Bank.Level.SetNumZeroed(Ism->GetInstanceCount());
-			BindFlashFaces(Bank, FacesTaken);
 			Flashes.Add(Bank);
 		}
 	}
 	for (FFlashBank& Bank : Flashes)
 	{
+		BindFlashFaces(Bank, FacesTaken);
 		for (UInstancedStaticMeshComponent* F : FlashFlares)
 		{
 			if (F->ComponentHasTag(Bank.bBlinder ? TEXT("blinder") : TEXT("strobe"))) { Bank.Flare = F; break; }
