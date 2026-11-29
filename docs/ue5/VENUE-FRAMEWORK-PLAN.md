@@ -105,3 +105,17 @@
 
 - Codex: 블라인더 발광면, 베뉴별 블록 지도, 시어터 층별 피커, 360 방향별 큐, 시어터 리그 구동, 관객 림·워시, 패키지 자동화 경로. 브랜치는 `codex/ue5-stage2`(`.worktrees/ue5-stage2-codex`), 지시서는 `docs/ue5/CODEX-STAGE2.md`.
 - Claude Code: 베뉴별 룸 IR·음향(오디오 경로), Codex 결과 리뷰와 병합.
+
+### 2026-11-29 밤 (Claude Code)
+
+- **걷기 기물 충돌**: 콘솔·앰프·스피커 같은 무대 기물(인스턴스 64개 이하)을 걷기 충돌에 넣었다. 계속 통과하는 것은 `S2C.*` 쇼 액터, 관객(`P_*`), 대량 반복물(좌석·난간)이다(`S2CWalk::PassesThrough`, 프로브도 같은 기준).
+  - 돔 걷기 프로브: 보미토리 동선은 그대로다(통과 43/76, 낙차 2는 콘코스 끝).
+  - FOH에서 오른쪽은 1 m 기물에 막히고, 앞쪽은 콘솔 데스크에 막힌다.
+- **베뉴별 룸 IR·wet**:
+  - `docs/ue5/audio/export-room-ir.mjs`로 웹 IR을 합성했다. 대상은 arena, stadium, gymnastic-arena, gymnastic-arena-360, theater, club이고, UE 디코더에 맞춰 240000프레임으로 0을 채웠다. 파일은 `NonAssets/IR/<id>.wav`다.
+  - 곡을 불러올 때 현재 방의 IR을 쓴다(`FRoom::ImpulseFile`, KSPO 360만 자기 IR).
+  - 방 시작 때 웹의 wet 값을 적용한다(club 46 … dome 62).
+  - **확인 대기**: 패키지에서 맵별 `S2CAudio: room IR` 로그와 재생 오류가 없는지. 마지막 패키징을 돌려 둔 상태로 끝냈다.
+- **남은 것(제 몫)**:
+  - 맵을 바꿔도 재생 중인 곡은 이전 방 IR로 계속 나온다(새 IR은 다음 곡부터). 같은 위치에서 IR만 바꿔 다시 준비하는 동작이 필요하다.
+  - 웹 베뉴별 EQ·레벨 차이 확인.

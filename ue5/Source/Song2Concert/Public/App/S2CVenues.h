@@ -21,6 +21,9 @@ namespace S2C
 	{
 		FString VenueId, Mode, ModeLabel, Map;   // Map: the short name, /Game/Maps/<Map>
 		FString SeatsKey, MapKey, ViewKey;        // <SeatsKey>-seats.json, <MapKey>-block-map.json, <ViewKey>.ue.json ("" if none)
+		FString AudioId;                          // the web's audio room (data.js audioVenueForMode): NonAssets/IR/<file>
+		/** The room's impulse response under Content/: the web's IR for its audio room (docs/ue5/audio/export-room-ir.mjs). */
+		FString ImpulseFile() const { return AudioId == TEXT("dome") ? FString(TEXT("NonAssets/IR/tokyo-dome-general.wav")) : TEXT("NonAssets/IR/") + AudioId + TEXT(".wav"); }
 		bool bInBuild = false;
 		FString MapPath() const { return TEXT("/Game/Maps/") + Map; }
 	};

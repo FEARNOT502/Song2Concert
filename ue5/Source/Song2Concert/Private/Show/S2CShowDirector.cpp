@@ -208,6 +208,12 @@ void AS2CShowDirector::BeginPlay()
 		// -S2CWet=<percent>: the dome's wet/dry mix (the sync probe measures with the dry path alone)
 		float Wet = -1.f;
 		if (FParse::Value(FCommandLine::Get(), TEXT("S2CWet="), Wet) && Wet >= 0.f) Audio->SetWetPercent(Wet);
+		else
+		{
+			// the room's wet share (data.js position.wet: club 46 … dome 62)
+			for (const S2C::FVenueInfo& V : S2C::FVenueCatalog::Get().Venues)
+				if (V.Id == S2C::FVenueCatalog::Current().VenueId) Audio->SetWetPercent(V.Wet);
+		}
 		FParse::Value(FCommandLine::Get(), TEXT("S2COutputLatencyMs="), OutputLatencyMs);
 		Audio->OutputLatencyOffsetSec = FMath::Clamp(OutputLatencyMs, 0.f, 250.f) / 1000.0;
 	}
@@ -363,7 +369,7 @@ void AS2CShowDirector::ProbeGround()
 	{
 		TArray<UInstancedStaticMeshComponent*> Isms;
 		It->GetComponents(Isms);
-		for (UInstancedStaticMeshComponent* Ism : Isms) Params.AddIgnoredComponent(Ism);
+		for (UInstancedStaticMeshComponent* Ism : Isms) if (S2C::FWalk::PassesThrough(*It, Ism)) Params.AddIgnoredComponent(Ism);   // as the walk
 	}
 	auto Down = [&](double X, double Y, double From, double& Z) -> bool
 	{

@@ -61,6 +61,8 @@ namespace
 		for (const FRow& R : Table)
 		{
 			S2C::FRoom Room{ R.Venue, R.Mode, R.Label, R.Map, R.Seats, R.MapKey, R.View };
+			// data.js audioVenueForMode: KSPO's 360 has its own room (the round PA); every other mode shares its venue's
+			Room.AudioId = Room.VenueId == TEXT("gymnastic-arena") && Room.Mode == TEXT("360") ? FString(TEXT("gymnastic-arena-360")) : Room.VenueId;
 			Room.bInBuild = FPackageName::DoesPackageExist(Room.MapPath());
 			Out.Add(Room);
 		}

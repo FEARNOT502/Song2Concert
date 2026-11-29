@@ -1,4 +1,5 @@
 #include "Audio/S2CAudioSubsystem.h"
+#include "App/S2CVenues.h"
 #include "S2CAudioRender.h"
 #include "S2CAudioSynthComponent.h"
 
@@ -23,7 +24,12 @@ THIRD_PARTY_INCLUDES_END
 
 namespace
 {
-constexpr TCHAR ImpulseFile[] = TEXT("NonAssets/IR/tokyo-dome-general.wav");
+// the current room's impulse response (S2CVenues: the web's IR for that room), read when a song loads
+FString ImpulseFile()
+{
+    const FString File = S2C::FVenueCatalog::Current().ImpulseFile();
+    return FPaths::FileExists(FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), File)) ? File : FString(TEXT("NonAssets/IR/tokyo-dome-general.wav"));
+}
 
 void AdvanceEpoch(FS2CPlaybackState& Playback)
 {
@@ -107,7 +113,8 @@ bool US2CAudioSubsystem::LoadAndPlay(const FString& Path)
 
     const uint64 Request = ++LoadSerial;
     const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
-    const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile);
+    const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile());
+    UE_LOG(LogTemp, Log, TEXT("S2CAudio: room IR %s"), *IRPath);
     Async(EAsyncExecution::ThreadPool, [Weak, Request, Absolute, IRPath]()
     {
         FString Error;

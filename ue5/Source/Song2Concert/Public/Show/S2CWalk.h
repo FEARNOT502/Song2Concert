@@ -12,12 +12,16 @@ class AActor;
 class APlayerController;
 class UPrimitiveComponent;
 class UWorld;
+class UInstancedStaticMeshComponent;
 
 namespace S2C
 {
 	class SONG2CONCERT_API FWalk
 	{
 	public:
+		/** What the walk passes through: the show's layers (S2C.* actors), the people (P_*), the big repeats (seats,
+		 *  rails, gates: walk.js leaves every InstancedMesh out); the stage gear (consoles, amps, risers) it does not. */
+		static bool PassesThrough(const AActor* Owner, const UInstancedStaticMeshComponent* Ism);
 		/** A new place to stand: Eye in UE centimetres, looking at Target; EyeHeight is the eye above the feet there. */
 		void Home(const FVector& Eye, const FVector& Target, float EyeHeight);
 		/** One frame: drag to look, keys to walk; moves Camera once the listener has looked or walked. */

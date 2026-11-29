@@ -3,6 +3,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
@@ -49,10 +50,21 @@ void S2C::FWalk::BuildIgnores(UWorld* World)
 	{
 		TArray<UInstancedStaticMeshComponent*> Isms;
 		It->GetComponents(Isms);
-		// walk.js collisionGeometry leaves out every InstancedMesh (seats, the crowd, rails and gates, small repeats);
-		// the export made each of them one of these, so all of them are left out here
-		for (UInstancedStaticMeshComponent* Ism : Isms) Ignored.Add(Ism);
+		// walk.js collisionGeometry leaves out every InstancedMesh (seats, the crowd, rails and gates, small repeats).
+		// The UE export made the stage gear one of these too (the FOH console, amps, risers, speaker stacks), and those
+		// the listener should not walk through: left out are the show's own layers (S2C.* actors: beams, flashes, light
+		// sticks, the director's moving heads), the people (P_*), and the big repeats (seats, rails, gates).
+		for (UInstancedStaticMeshComponent* Ism : Isms) if (PassesThrough(*It, Ism)) Ignored.Add(Ism);
 	}
+}
+
+bool S2C::FWalk::PassesThrough(const AActor* Owner, const UInstancedStaticMeshComponent* Ism)
+{
+	if (!Ism) return true;
+	if (Owner && Owner->Tags.ContainsByPredicate([](const FName& T) { return T.ToString().StartsWith(TEXT("S2C.")); })) return true;
+	const UStaticMesh* Mesh = Ism->GetStaticMesh();
+	if (Mesh && Mesh->GetName().StartsWith(TEXT("P_"))) return true;
+	return Ism->GetInstanceCount() > 64;
 }
 
 bool S2C::FWalk::Ground(UWorld* World, float X, float Y, float Top, float& OutZ) const
