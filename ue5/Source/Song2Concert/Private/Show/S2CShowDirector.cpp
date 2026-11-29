@@ -662,7 +662,10 @@ void AS2CShowDirector::FindRig()
 			// the lamp faces: the dome's mesh, else the venue's instanced mesh of one face per unit at the units
 			TArray<FVector> Units;
 			for (int32 I = 0; I < Ism->GetInstanceCount(); ++I) { FTransform T; Ism->GetInstanceTransform(I, T, true); Units.Add(T.GetLocation()); }
-			Bank.Face = FindFixtureBank(FixtureMeshes, bBlinder ? TEXT("I_DG1_47") : TEXT("I_DG1_49"), Units, 1, 150, true, FacesTaken);
+			// (the show script gives the real faces three custom floats and M_S2C_FlashFace: any other mesh there is not one)
+			TMap<FName, UInstancedStaticMeshComponent*> FaceMeshes;
+			for (const auto& [Key, Candidate] : FixtureMeshes) if (Candidate && Candidate->NumCustomDataFloats >= 3) FaceMeshes.Add(Key, Candidate);
+			Bank.Face = FindFixtureBank(FaceMeshes, bBlinder ? TEXT("I_DG1_47") : TEXT("I_DG1_49"), Units, 1, 150, true, FacesTaken);
 			if (!Bank.Face) UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: %s faces not found among the venue's meshes"), bBlinder ? TEXT("blinder") : TEXT("strobe"));
 			Bank.Level.SetNumZeroed(Ism->GetInstanceCount());
 			Flashes.Add(Bank);
@@ -1293,7 +1296,7 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 				const float Data[] = { Colour.R, Colour.G, Colour.B, Level };
 				Bank.Beam->SetCustomData(I, MakeArrayView(Data), false);
 			}
-			if (Bank.Face && I < Bank.Face->GetInstanceCount())
+			if (Bank.Face && I < Bank.Face->GetInstanceCount() && Bank.Face->NumCustomDataFloats >= 3)
 			{
 				const FLinearColor Glow = Bank.bBlinder
 					? FLinearColor(.05f, .02f, .006f) * (.3f + Show) + FMath::Lerp(Warm, FLinearColor::White, 0.45f * L) * (L * 80.f)
