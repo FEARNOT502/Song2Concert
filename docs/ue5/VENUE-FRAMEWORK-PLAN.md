@@ -116,3 +116,10 @@
 6. **관객 림·워시** — 공용 관객 셰이더와 전 베뉴에 대한 캡처 검증이 필요한 항목이다. 이번 변경에는 포함하지 않았다.
 
 7. **패키지 자동화 자료 경로** — 패키징 마지막에 분석·디코드·팔레트 테스트 자료를 아카이브의 `Windows/docs/ue5`에 복사한다. 기존 테스트의 프로젝트 상대 경로를 유지하며 `Private/Audio`를 수정하지 않았다.
+
+#### 검증 인계
+
+- 최종 에디터 빌드 성공(`.ue5-local/logs/stage2-build-final.log`). 기존 에디터 자동화 7/7(`.ue5-local/logs/stage2-editor-automation.log`).
+- KSPO 360 게임 모드에서 커버리지 경고 없이 블라인더 8유닛(발광면 컴포넌트 2개)과 스트로브 4유닛(1개)이 연결되고 게임 틱이 실행됐다(`.ue5-local/captures/stage2/hud/game.log`). 기존 쿡 자료에 새 실행 파일을 얹은 예비 Stadium 실행은 맵 로드를 시작했지만 120초 안에 첫 쇼 틱이나 HIT 캡처를 얻지 못했다(`.ue5-local/captures/stage2-reuse/Stadium/game.log`). 최종 아카이브에서 대상 5맵의 로그와 HIT 캡처부터 확인한다.
+- 지도 JSON 10개와 시어터 두 모드 좌석 3,456개를 카탈로그와 대조했다. Windows 도구에서 이 빌드의 게임 창을 찾지 못해 HUD의 층·블록 클릭과 좌석 점의 화면 검증은 보류했다.
+- 최종 Win64 빌드는 쿡 중이었다(`.ue5-local/logs/stage2-package.log`). 완료 후 패키지로 13가지 진입·자동화, KSPO 360·아레나 360의 20·42·52초 비교를 확인한다. 검증을 재개할 때 `.ue5-local/probe/stage2-pause.flag`를 지우고 `stage2-smoke.ps1 -Package <아카이브 경로>`를 실행할 수 있다.
