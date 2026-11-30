@@ -128,3 +128,17 @@
 
 - 에디터 테스트 `Song2Concert.Venue.MapInput`을 더했다. 좌석 지도가 있는 10개 방의 각 층에서 실제 Slate 클릭 핸들러가 블록 또는 좌석을 전달하는지 검사한다. 시어터 OP의 `OP 1` 문자열 열, 클럽에서 지도가 숨겨지는 조건, 좌석 점과 클릭의 좌표 변환도 검사했다.
 - 에디터 자동화 8/8 통과(`.ue5-local/logs/stage2-map-automation.log`). Windows 화면에서 콤보 표시와 좌석 점을 직접 클릭해 보는 검증은 별도로 남아 있다.
+
+#### 11월 30일 Win64 패키지와 발광면
+
+- 파일 기반 쿡으로 전환해 Win64 Development `20261130-181621-021-10444`를 만들었다. 전날의 쿡은 Zen 플러시에서 끝나지 않았고, 이번 실행은 `-SkipZenStore`로 성공했다(`.ue5-local/logs/stage2-package-resume.log`).
+- 새 패키지의 블라인더/스트로브 바인딩 유닛 수는 Stadium 4/4, Stadium360 8/4, Club 4/해당 없음, KspoDome 6/4, KspoDome360 8/4다. 어느 대상 맵에서도 발광면 누락 경고가 없었다. HIT 전후 캡처에서 각 방의 조명 기구 위치가 밝아지는 것을 확인했다(`.ue5-local/captures/stage2-final/hit-comparison.jpg`).
+- 11개 베뉴 맵과 좌석 옵션 두 가지에서 13/13 로드와 쇼 틱을 확인했다(`.ue5-local/captures/stage2-final/package-results.csv`).
+- 패키지에서 노출되는 SongMapVectors·Palette·TrackMeta 자동화 3/3이 통과했다(`.ue5-local/captures/stage2-final/automation/game.log`). 분석·디코드·팔레트 자료가 아카이브의 `Windows/docs/ue5`에 포함됐다.
+- 패키지로 KSPO 360 HUD 점검을 재시도했다. 게임과 쇼 틱은 실행됐으나 Windows 도구에서 해당 프로세스의 창을 선택할 수 없었다. HUD의 화면 표시, 실제 마우스 선택, HUD를 통한 베뉴 변경과 곡 이어 재생은 미검증이다.
+
+#### 11월 30일 360 웹·UE 동시각 비교
+
+- KSPO 360 FOH를 같은 WAV의 20.01·42.00·52.00초에서 비교했다(`.ue5-local/captures/stage2-final/KspoDome360/pair-full.jpg`). 52초의 UE 빔은 무대 양옆 객석으로 뻗는다. 웹은 중앙 화면 앞에서 더 촘촘히 교차하고 아래쪽 객석까지 밝힌다. 42초에는 UE 상부 빔과 헤이즈가 웹보다 두드러진다.
+- Arena 360 FOH를 같은 WAV의 20.00·42.01·52.01초에서 비교했다(`.ue5-local/captures/stage2-final/Arena360/pair-full.jpg`). 52초에는 UE 빔이 측면 스탠드를 넓게 가로지르고, 웹은 무대 양옆에서 하부 객석으로 내려가는 빔이 두드러진다. 42초에는 웹의 상부 빔이 UE보다 넓고 밝다.
+- 두 비교 시트의 왼쪽은 웹, 오른쪽은 UE다. 웹 화면에는 오버레이가 남아 있다. 빔 방향과 도달은 확인했으며 프리코러스 강도, 코러스 교차 패턴, 객석 워시는 화면 차이로 남아 있다.
