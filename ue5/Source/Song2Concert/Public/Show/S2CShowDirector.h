@@ -166,6 +166,7 @@ private:
 		float Candela = 0.f;
 	};
 	TArray<FFlashBank> Flashes;
+	float BlinderAvg = 0.f, StrobeAvg = 0.f;
 	void BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshComponent*>& Taken);
 	void DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt);
 
@@ -186,6 +187,7 @@ private:
 	float BeamHaze() const;
 	void UpdateFanLights(float Dt);
 	void ApplyParameters();
+	void ApplyCrowdParameters();
 	void DriveBeams(float Dt);
 	void DriveLights();
 	void CapturePreview();

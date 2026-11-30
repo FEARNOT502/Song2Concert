@@ -100,6 +100,17 @@ RTX 2070, 2560×1440에서 `pop-structure-44k.wav`를 재생했다. `-csvCapture
 
 두 Win64 패키지의 게임 바이너리 SHA-256은 같다. CSV와 실행 로그는 GENERAL의 `.ue5-local/captures/kspo/recheck-qhd/`, 360 패키지의 `.ue5-local/captures/kspo-360/recheck-qhd/`, 360 에디터의 `.ue5-local/captures/kspo-360/recheck-qhd-editor/`에 있다. 에디터 자동화 `Song2Concert` 7/7이 통과했다(`.ue5-local/logs/kspo-recheck-automation.log`).
 
+## 3단계 보정 (관객 림·워시, 360 빔·밝기)
+
+- **관객 림·워시(`a6f31e45`)**: `/Game/Porting/Show/MPC_S2CShow`의 `CrowdRim`, `CrowdRimColor`, `CrowdWash`, `CrowdAmb`, `CrowdStage`와 `/Game/Porting/Materials/M_S2C_Person`(`CrowdRimWash`)을 연결해 `KspoDome`·`KspoDome360` 모두 전경·보울 관객 실루엣에 웹과 같은 림·워시·블라인더 반응이 들어간다.
+- **KSPO 360 빔 교차·밝기(`966e9758`)**:
+  - `S2CShowDirector::HandleSongLoaded`가 빈 아티스트 폴백을 `"your file"`로 맞춰 `pop-structure-44k.wav`의 `MakeLook` 결과(`sticks=1, col=2, move=3, pace=1.0, hit=0`)를 웹과 일치시켰다.
+  - `ConfigureRoundCues`에서 `KspoDome360` 상부 기구는 웹의 사방위/장변 `House` 월드 조준을 유지(`SectorCue.Reset()`)하고 중앙 열 `[44..50]`을 `Group = 12, BeamGain = 0.50f`로 분리했으며, `bFloor` 기구 회전 제외, `bDelay` `Lift = 1.0f / BeamGain = 0.58f` 고정, `Wash` `BeamGain = 0.0f`로 코러스 52초 중앙 LED 앞 X자 교차를 웹과 맞췄다.
+  - `ue5/scripts/venues/KspoDome360/create_show.py`에서 전용 `/Game/Porting/KspoDome360/Materials/MI_S2C_Beam`(`BeamIntensity = 0.62`), `Show_LocalHaze_*` 감쇠(`0.025 / 0.020`), `Show_PostProcess` 노출 바이어스 `0.12`를 적용해 프리코러스·코러스 빔 과노출과 안개를 줄였다.
+- **검증 및 남은 차이**:
+  - Win64 패키지(`20261130-204351-860-30800`) 비교 시트 `.ue5-local/captures/stage3-final/KspoDome/pair-full.jpg`와 `.ue5-local/captures/stage3-final/KspoDome360/pair-full.jpg`에서 52초 코러스 중앙 LED 앞 빔 교차 및 관객 림·워시 일치를 확인했다.
+  - 웹 `src/three/show.js:282`의 `60 / bps` 조건 때문에 42초 프리코러스 웹 캡처에서는 무버가 꺼져 있고, UE에서는 `-Z` 측 빔 일부가 FOH 근처를 통과해 LED 박스 상단에 약한 헤이즈가 남는다.
+
 ## 아직 하지 않은 것
 
 - 걷기 프로브(보미토리·콘코스): 웹은 카메라가 콘코스 안에 있을 때만 콘코스 조명을 켜는데(`gymnastic-bowl.js` `update`), UE에는 아직 이 동작이 없다.

@@ -171,6 +171,25 @@
   - 맵마다 자기 방의 IR을 읽는다: 돔 GENERAL·360은 tokyo-dome-general, 아레나 두 모드는 arena, 스타디움 두 모드는 stadium, KSPO는 gymnastic-arena와 gymnastic-arena-360, 시어터 두 모드는 theater, 클럽은 club.
 - 걷기 프로브는 어제와 같다: 보미토리 통과 43/76, FOH에서 앞쪽은 콘솔에 막히고 오른쪽은 1 m 기물에 막힌다.
 
+### 2026-11-30 3단계 — 관객 림·워시 및 360 빔·밝기 (Antigravity)
+
+- **관객 림·워시(`a6f31e45`)**:
+  - `ue5/scripts/update_person_material.py`와 `ue5/scripts/create_dome_crowd.py`로 `/Game/Porting/Show/MPC_S2CShow`에 `CrowdRim`, `CrowdRimColor`, `CrowdWash`, `CrowdAmb`, `CrowdStage` 파라미터를 추가하고 `/Game/Porting/Materials/M_S2C_Person`에 `PixelNormalWS` 기반 `CrowdRimWash` 이미시브 노드를 구성했다.
+  - `S2CShowDirector::ApplyCrowdParameters()`가 `DriveFlashes`에서 계산한 `BlinderAvg`, `StrobeAvg`를 바탕으로 `club`, `theater`, 콘서트 룸(`KspoDome`·`TokyoDomeGeneral`·`Arena`·`Stadium` 및 360 변형)별 웹(`people.js`, `concert-production.js`, `club.js`, `theater.js`)과 동일한 림·워시·앰비언트 색을 매 프레임 MPC에 기록한다.
+- **360 빔 교차·밝기 및 `MakeLook` 일치(`966e9758`)**:
+  - `S2CShowDirector::HandleSongLoaded`에서 빈 아티스트 폴백을 웹(`src/App.jsx:297`)과 동일한 `"your file"`로 맞춰 `pop-structure-44k.wav`의 `MakeLook` 결과(`sticks=1, col=2, move=3, pace=1.0, hit=0`)가 웹과 같아졌다.
+  - `ConfigureRoundCues`에서 `KspoDome360`·`Arena360` 상부 기구는 웹의 월드 공간 조준을 유지(`SectorCue.Reset()`), KSPO 중앙 열 `[44..50]`은 `Group = 12, BeamGain = 0.50f`로 분리하고, 4개 360 맵 공통으로 `bFloor` 기구를 섹터 회전에서 제외하고 `bDelay`를 `Lift = 1.0f, BeamGain = 0.58f`로 고정하며 `Wash` 기구의 `BeamGain = 0.0f`로 꺼서(`render.js:179` 대응) 뿌연 빔 베일을 없앴다.
+  - `KspoDome360/create_show.py`에 `MI_S2C_Beam`(`BeamIntensity = 0.62`), `Show_LocalHaze_*` 감쇠(`0.025 / 0.020`), `Show_PostProcess` 노출 바이어스 `0.12`를 적용했고, `Arena360/create_show.py`에 `MI_S2C_Beam`(`BeamIntensity = 0.85`), `Flash_*` `Softness = 0.78`, `FLASH` 물리 `SpotLight` 제거, 수동 노출 바이어스 `0.22`를 적용했다.
+- **검증**:
+  - 에디터 빌드(`Song2ConcertEditor Win64 Development`) 성공 및 자동화 테스트 **8/8 통과**(`.ue5-local/logs/editor-automation-step2.log`).
+  - Win64 Development 패키지(`20261130-204351-860-30800`) **13가지 경우 전부 크래시/정지 없이 완료**(`.ue5-local/captures/stage3-final/package-results.csv`).
+  - 전체 **11개 맵**(`KspoDome`, `KspoDome360`, `TokyoDomeGeneral`, `TokyoDome360`, `Arena`, `Arena360`, `Stadium`, `Stadium360`, `Theater`, `TheaterOp`, `Club`)의 웹-대-UE 비교 시트(`.ue5-local/captures/stage3-final/<Map>/pair-full.jpg`) 생성 및 육안 확인 완료.
+- **남은 차이**:
+  - 웹 `src/three/show.js:282`의 프리코러스 마지막 박자 조건이 `60 / bps`(약 28초)로 되어 있어 14.3초 프리코러스 내내 웹 캡처의 무버가 꺼지지만, UE(`1 / Bps`)는 의도대로 프리코러스 무버가 켜져 있다.
+  - `Arena360` 웹 캡처 스크립트가 `20s -> 42s`를 직접 점프해 `42s` 스냅샷에서 `spot` 빔이 회전 중간에 잡히는 반면, 연속 재생하는 UE는 하우스 방향으로 정렬된다.
+  - `KspoDome360` 42초 프리코러스에서 `-Z` 측 빔 일부가 FOH 근처를 지나며 상단 LED 박스 주위에 약한 헤이즈가 남는다.
+  - `Club` 20/42/52초에서 관객 림 윤곽은 웹과 일치하나 UE의 천장·무대 전반 워시 노출이 웹보다 밝다.
+
 ### 남은 것
 
 - 재생 중에 맵을 바꾸면 그 곡은 이전 방 IR로 계속 나온다(새 IR은 다음 곡부터).
@@ -199,3 +218,6 @@
     - 아레나: 블록을 누르면 강조되고 콤보가 바뀐다.
     - 시어터: 층 탭, 객석 배치도, 층·열·좌석 콤보와 기본 좌석 점이 나온다.
 - 남은 것: Antigravity 3단계(관객 림·워시, 360 빔)
+
+- 시어터 곡별 리그·무대 색(Codex 담당)
+- 웹 `show.js:282`의 `60 / bps` 오타 여부 확인 및 `Club` 전반 워시 밝기 미세 조정
