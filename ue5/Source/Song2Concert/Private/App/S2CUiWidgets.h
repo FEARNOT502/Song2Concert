@@ -104,7 +104,8 @@ public:
 private:
 	struct FPoly { TArray<FVector2f> Pts; TArray<int32> Tris; };
 	struct FBlock { FString Name, Level; FVector2f Centre; TArray<FPoly> Polys; };
-		struct FMapData;
+	struct FMapData;
+	friend class FS2CVenueMapInputTest;
 	static TSharedPtr<const FMapData> LoadMap(const FString& MapKey);
 	TSharedPtr<const FMapData> Map;
 	FString Key;

@@ -1,6 +1,10 @@
 #include "App/S2CUiWidgets.h"
 
 #include "App/S2CUiStyle.h"
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#include "App/S2CVenues.h"
+#include "Misc/AutomationTest.h"
+#endif
 #include "Dom/JsonObject.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
@@ -600,3 +604,76 @@ int32 SS2CVenueMap::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateR
 	}
 	return Layer + 6;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FS2CVenueMapInputTest, "Song2Concert.Venue.MapInput",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FS2CVenueMapInputTest::RunTest(const FString&)
+{
+	const FVector2D Size(345, 460);
+	const FGeometry Geometry = FGeometry::MakeRoot(Size, FSlateLayoutTransform());
+	int32 Floor = 0, Number = 0;
+	FString Picked, Row;
+	const S2C::FVenueCatalog* Catalog = nullptr;
+	const TSharedRef<SS2CVenueMap> Widget = SNew(SS2CVenueMap)
+		.Floor_Lambda([&] { return Floor; })
+		.IsBlockSelectable_Lambda([&](const FString& Block) { return Catalog && Catalog->Rows.Contains(Block); })
+		.OnPick_Lambda([&](const FString& Block) { Picked = Block; })
+		.OnPickSeat_Lambda([&](const FString& Block, const FString& Label, int32 Seat)
+		{
+			Picked = Block;
+			Row = Label;
+			Number = Seat;
+		});
+
+	const auto Click = [&](FVector2f Data)
+	{
+		const FVector2D Pixel = Widget->ToLocal(Data, Size);
+		const FVector2D RoundTrip = Widget->ToData(Pixel, Size);
+		TestTrue(TEXT("Selected seat marker and pointer use the same projection"), RoundTrip.Equals(FVector2D(Data), .001));
+		const FPointerEvent Event(0, Pixel, Pixel, TSet<FKey>{EKeys::LeftMouseButton}, EKeys::LeftMouseButton, 0, FModifierKeysState());
+		Widget->OnMouseButtonDown(Geometry, Event);
+		Widget->OnMouseButtonUp(Geometry, Event);
+	};
+
+	for (const S2C::FRoom& Room : S2C::FVenueCatalog::Rooms())
+	{
+		Catalog = &S2C::FVenueCatalog::For(Room);
+		Widget->SetMapKey(Room.MapKey);
+		TestEqual(Room.Map + TEXT(" map visibility"), Widget->HasMap(), !Room.MapKey.IsEmpty());
+		if (!Widget->HasMap()) continue;
+		for (Floor = 0; Floor < Widget->Floors().Num(); ++Floor)
+		{
+			Picked.Reset();
+			Row.Reset();
+			Number = 0;
+			const FString Label = Widget->Floors()[Floor];
+			if (const auto* Plan = Widget->TheaterFloor())
+			{
+				const auto* Tile = Plan->Seats.FindByPredicate([&](const auto& Seat)
+				{
+					return !(Room.Mode == TEXT("op") && Label == TEXT("1F")) || Seat.Row == TEXT("OP 1");
+				});
+				if (!TestNotNull(Room.Map + TEXT(" selectable theater seat"), Tile)) continue;
+				Click(Tile->Position);
+				TestEqual(Room.Map + TEXT(" picked floor"), Picked, Label);
+				TestEqual(Room.Map + TEXT(" picked row"), Row, Tile->Row);
+				TestEqual(Room.Map + TEXT(" picked seat"), Number, Tile->Num);
+			}
+			else
+			{
+				const auto* Block = Widget->Map->Blocks.FindByPredicate([&](const auto& B)
+				{
+					return Widget->FloorOf(B.Name) == Floor && Catalog->Rows.Contains(B.Name)
+						&& Widget->HitBlock(Widget->ToLocal(B.Centre, Size), Size) == B.Name;
+				});
+				if (!TestNotNull(Room.Map + TEXT(" selectable block on ") + Label, Block)) continue;
+				Click(Block->Centre);
+				TestEqual(Room.Map + TEXT(" picked block"), Picked, Block->Name);
+			}
+		}
+	}
+	return !HasAnyErrors();
+}
+#endif
