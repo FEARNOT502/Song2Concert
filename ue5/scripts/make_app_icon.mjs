@@ -16,9 +16,11 @@ try {
     const page = await browser.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 1 });
     // the tile: near-black rounded square (the app's background); the mark ~76 % of it, centred
     const radius = Math.round(size * 0.2), mark = Math.round(size * 0.76), pad = Math.round((size - mark) / 2);
+    // the mark's ink sits left of its 24-unit box (x 2.2..18.3, centre 10.25): move it 1.75 units right to centre it
+    const shift = Math.round(mark * 1.75 / 24);
     await page.setContent(`<html><body style="margin:0;background:transparent">
       <div style="width:${size}px;height:${size}px;border-radius:${radius}px;background:#0b0b0c;position:relative">
-        <div style="position:absolute;left:${pad}px;top:${pad}px;width:${mark}px;height:${mark}px">${svg.replace('width="24" height="24"', `width="${mark}" height="${mark}"`)}</div>
+        <div style="position:absolute;left:${pad + shift}px;top:${pad}px;width:${mark}px;height:${mark}px">${svg.replace('width="24" height="24"', `width="${mark}" height="${mark}"`)}</div>
       </div></body></html>`);
     await page.screenshot({ path: path.join(out, `icon-${size}.png`), omitBackground: true });
     await page.close();

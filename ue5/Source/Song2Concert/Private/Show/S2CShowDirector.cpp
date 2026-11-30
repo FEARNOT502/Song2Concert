@@ -19,6 +19,7 @@
 #include "UnrealClient.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "Engine/PostProcessVolume.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "EngineUtils.h"
@@ -179,6 +180,15 @@ void AS2CShowDirector::BeginPlay()
 	FParse::Value(FCommandLine::Get(), TEXT("S2CScreenDump="), ScreenDumpDirectory);
 	Look = MakeLook(TEXT(""), TEXT(""));
 	FindRig();
+	// the room's own exposure lift (S2CVenues: KSPO DOME), over the bias its show script set
+	if (const float Ev = S2C::FVenueCatalog::Current().ExposureBoost; Ev != 0.f)
+	{
+		for (TActorIterator<APostProcessVolume> It(GetWorld()); It; ++It)
+		{
+			It->Settings.bOverride_AutoExposureBias = true;
+			It->Settings.AutoExposureBias += Ev;
+		}
+	}
 	UpdateScreens(FString());
 	// the app's chrome (top/bottom bars, song and venue pickers); -S2CNoHud for clean captures
 	if (!FParse::Param(FCommandLine::Get(), TEXT("S2CNoHud"))) Hud = S2C::CreateHud(this);
@@ -258,6 +268,19 @@ void AS2CShowDirector::PlaceStart()
 	}
 	if (!bPlaced) bPlaced = MoveToSeat(Venues.DefaultBlock, Venues.DefaultRow, Venues.DefaultNum);   // "FOH" goes to MoveToFoh
 	if (!bPlaced) UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: no start place (seat '%s'), the map's camera stays"), *SeatArg);
+	// -S2CPitch=<degrees>: look down (or up) from the start place, as a hand on the mouse would (tests: the FOH desk)
+	float Pitch = 0.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("S2CPitch="), Pitch))
+	{
+		if (APlayerController* PC = GetWorld()->GetFirstPlayerController(); PC && PC->GetViewTarget())
+		{
+			AActor* Camera = PC->GetViewTarget();
+			FRotator R = Camera->GetActorRotation();
+			R.Pitch = Pitch;
+			Camera->SetActorRotation(R);
+			Walk.Home(Camera->GetActorLocation(), Camera->GetActorLocation() + R.Vector() * 1000.0, Walk.IsSitting() ? 120.f : 171.f);
+		}
+	}
 	// the song the picker paused to change the map carries on from where it was, then in this room's response
 	if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem()))
 	{
@@ -1005,10 +1028,9 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 			&& Playback.SongTimeSeconds >= FCString::Atod(*At))
 		{
 			TravelArg.Reset();
-			if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem())) Audio->Pause();
 			UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: -S2CTravelAt %s at %.2f s"), *Map, Playback.SongTimeSeconds);
 			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
-				UGameplayStatics::OpenLevel(PC, FName(*(TEXT("/Game/Maps/") + Map)), true, TEXT("S2CSeat=FOH?S2CResume"));
+				UGameplayStatics::OpenLevel(PC, FName(*(TEXT("/Game/Maps/") + Map)), true, TEXT("S2CSeat=FOH"));   // the song plays on, as the picker's
 			return;
 		}
 	}
@@ -1685,7 +1707,9 @@ void AS2CShowDirector::DriveLights()
 	const float Show = 1.f - House;
 	// stopped, the house is lit a little brighter than the web's (the user found it too dark)
 	constexpr float HouseGain = 1.8f;
-	for (auto& [Light, Full] : HouseLights) if (Light) Light->SetIntensity(Full * House * HouseGain);
+	static float RoomBoost = 1.f;
+	RoomBoost = S2C::FVenueCatalog::Current().HouseBoost;
+	for (auto& [Light, Full] : HouseLights) if (Light) Light->SetIntensity(Full * House * HouseGain * RoomBoost);
 	const FLinearColor Warm = FLinearColor::MakeFromColorTemperature(4600.f);
 	for (int32 I = 0; I < KeyLights.Num(); ++I)
 	{

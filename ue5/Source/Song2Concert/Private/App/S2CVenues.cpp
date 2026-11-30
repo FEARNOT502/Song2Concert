@@ -63,6 +63,8 @@ namespace
 			S2C::FRoom Room{ R.Venue, R.Mode, R.Label, R.Map, R.Seats, R.MapKey, R.View };
 			// data.js audioVenueForMode: KSPO's 360 has its own room (the round PA); every other mode shares its venue's
 			Room.AudioId = Room.VenueId == TEXT("gymnastic-arena") && Room.Mode == TEXT("360") ? FString(TEXT("gymnastic-arena-360")) : Room.VenueId;
+			// KSPO DOME read too dark, stopped and playing (the user, 2026-11-30)
+			if (Room.VenueId == TEXT("gymnastic-arena")) { Room.HouseBoost = 1.7f; Room.ExposureBoost = .6f; }
 			Room.bInBuild = FPackageName::DoesPackageExist(Room.MapPath());
 			Out.Add(Room);
 		}

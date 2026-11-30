@@ -25,6 +25,7 @@
 #include "GameFramework/InputSettings.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "Show/S2CShowDirector.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboBox.h"
@@ -367,6 +368,23 @@ private:
 									})
 								]
 							]
+							// quit the app (a desktop build has no browser tab to close): the same 24 px cell as help, an X
+							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(12, 0, 0, 0)
+							[
+								SNew(SBox).WidthOverride(24).HeightOverride(24).ToolTipText(T(TEXT("Quit Song2Concert")))
+								[
+									Hoverable(Bare(), FMargin(0), [this]
+									{
+										APlayerController* PC = Director.IsValid() && Director->GetWorld() ? Director->GetWorld()->GetFirstPlayerController() : nullptr;
+										UKismetSystemLibrary::QuitGame(Director.IsValid() ? Director.Get() : nullptr, PC, EQuitPreference::Quit, false);
+									}, [](TAttribute<bool> H) -> TSharedRef<SWidget>
+									{
+										return SNew(SBorder).Padding(0).HAlign(HAlign_Center).VAlign(VAlign_Center)
+											.BorderImage_Lambda([H] { return Outline(TwBorder, H.Get() ? Srgb(0xff4a3d) : FLinearColor::Transparent, 12); })
+											[ Line(T(TEXT("✕")), Mono(12, 0), Pick(H, FLinearColor::White, S2CUi::N300()), 1.f) ];
+									})
+								]
+							]
 						]
 					]
 				]
@@ -535,12 +553,20 @@ private:
 						]
 						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(32, 0, 0, 0)
 						[
-							// live.js: a live recording retunes the dome; the UE player judges it from the tags (no override yet)
-							SNew(SBorder).Padding(FMargin(11, 5))
-							.BorderImage_Lambda([this] { US2CAudioSubsystem* A = Audio(); return Outline(A && A->IsLiveTrack() ? Accent : White(.2f), FLinearColor::Transparent, 4); })
-							.ToolTipText(T(TEXT("Live mode: on when the track's tags mark a live recording")))
-							// the word's own trailing space is taken back (-mr-[0.2em])
-							[ Line(T(TEXT("LIVE")), MonoPx(11, 2.6f), MakeAttributeLambda([this] { US2CAudioSubsystem* A = Audio(); return FSlateColor(A && A->IsLiveTrack() ? Accent : S2CUi::N500()); }), 1.5f, ETextJustify::Left, false, false) ]
+							// BottomTransport.jsx: live mode, set from the track's tags, overridable, and only in the big rooms (elsewhere
+							// not shown at all); a click turns it over for this song and the sound changes in place
+							SNew(SBox).Visibility_Lambda([this] { US2CAudioSubsystem* A = Audio(); return A && A->IsLiveAvailable() ? EVisibility::Visible : EVisibility::Collapsed; })
+							[
+								Hoverable(Bare(), FMargin(0), [this] { if (US2CAudioSubsystem* A = Audio()) A->ToggleLive(); }, [this](TAttribute<bool> H) -> TSharedRef<SWidget>
+								{
+									auto On = [this] { US2CAudioSubsystem* A = Audio(); return A && A->IsLiveTrack(); };
+									return SNew(SBorder).Padding(FMargin(11, 5))
+										.BorderImage_Lambda([On, H] { return Outline(On() ? Accent : White(H.Get() ? .4f : .2f), FLinearColor::Transparent, 4); })
+										.ToolTipText(T(TEXT("Live mode (라이브 모드)")))
+										// the word's own trailing space is taken back (-mr-[0.2em])
+										[ Line(T(TEXT("LIVE")), MonoPx(11, 2.6f), MakeAttributeLambda([On, H] { return FSlateColor(On() ? Accent : H.Get() ? S2CUi::N300() : S2CUi::N500()); }), 1.5f, ETextJustify::Left, false, false) ];
+								})
+							]
 						]
 						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(32, 0, 0, 0)
 						[
@@ -1229,8 +1255,9 @@ private:
 	{
 		APlayerController* PC = Director.IsValid() && Director->GetWorld() ? Director->GetWorld()->GetFirstPlayerController() : nullptr;
 		if (!PC) return;
-		FString Options = TEXT("S2CSeat=") + Seat;
-		if (US2CAudioSubsystem* A = Audio(); A && A->GetPlaybackState().bPlaying) { A->Pause(); Options += TEXT("?S2CResume"); }
+		// the song plays on through the change (its player outlives the map, as the web keeps playing); the new map's
+		// director then swaps in that room's impulse response
+		const FString Options = TEXT("S2CSeat=") + Seat;
 		UE_LOG(LogTemp, Log, TEXT("Venue picker: %s (%s %s) ?%s"), *Room.MapPath(), *Room.VenueId, *Room.Mode, *Options);
 		UGameplayStatics::OpenLevel(PC, FName(*Room.MapPath()), true, Options);
 	}

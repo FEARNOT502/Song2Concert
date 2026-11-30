@@ -36,6 +36,11 @@ FGenerator::FGenerator(TSharedRef<const FTrack> InTrack, TUniquePtr<FSourceEffec
 {
 }
 
+FGenerator::FGenerator(TSharedRef<const FTrack> InTrack, TUniquePtr<FSourceEffectConvolutionReverb> Reverb, bool bLive)
+    : Track(MoveTemp(InTrack)), Dome(MoveTemp(Reverb), bLive)
+{
+}
+
 void FGenerator::SetTransport(uint64 Revision, int64 Frame, bool bShouldPlay)
 {
     Commands.Store({Revision, 0, Frame, Frame, bShouldPlay});

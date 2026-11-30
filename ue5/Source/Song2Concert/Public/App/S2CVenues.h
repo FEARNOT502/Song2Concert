@@ -25,6 +25,8 @@ namespace S2C
 		/** The room's impulse response under Content/: the web's IR for its audio room (docs/ue5/audio/export-room-ir.mjs). */
 		FString ImpulseFile() const { return AudioId == TEXT("dome") ? FString(TEXT("NonAssets/IR/tokyo-dome-general.wav")) : TEXT("NonAssets/IR/") + AudioId + TEXT(".wav"); }
 		bool bInBuild = false;
+		float HouseBoost = 1.f;      // the house lights over the director's general gain (the user: KSPO too dark)
+		float ExposureBoost = 0.f;   // EV added to the map's post-process exposure bias
 		FString MapPath() const { return TEXT("/Game/Maps/") + Map; }
 	};
 

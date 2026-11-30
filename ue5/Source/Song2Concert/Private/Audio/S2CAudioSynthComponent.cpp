@@ -31,3 +31,25 @@ ISoundGeneratorPtr US2CAudioSynthComponent::CreateSoundGenerator(const FSoundGen
     FScopeLock Lock(&GeneratorLock);
     return Generator;
 }
+
+void US2CSongSound::Setup(TSharedPtr<S2CAudio::FGenerator> InGenerator)
+{
+    {
+        FScopeLock Lock(&GeneratorLock);
+        Generator = MoveTemp(InGenerator);
+    }
+    // USynthSound::Init, for the song's renderer: stereo at the playback rate, its callback size, played silent too
+    VirtualizationMode = EVirtualizationMode::PlayWhenSilent;
+    NumChannels = 2;
+    NumSamplesToGeneratePerCallback = S2CAudio::RenderFrames * 2;
+    bCanProcessAsync = true;
+    Duration = INDEFINITELY_LOOPING_DURATION;
+    bLooping = true;
+    SetSampleRate(S2CAudio::PlaybackRate);
+}
+
+ISoundGeneratorPtr US2CSongSound::CreateSoundGenerator(const FSoundGeneratorInitParams&)
+{
+    FScopeLock Lock(&GeneratorLock);
+    return Generator;
+}

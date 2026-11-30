@@ -317,6 +317,9 @@ bool US2CLibrarySubsystem::Tick(float)
 	{
 		const FS2CPlaybackState S = A->GetPlaybackState();
 		const bool bEnded = bWasPlaying && !S.bPlaying && S.DurationSeconds > 0 && S.SongTimeSeconds >= S.DurationSeconds - .25;
+		// the next song in the queue, readied while this one plays (no decode wait when it ends)
+		if (S.bPlaying && S.SongTimeSeconds > 3.0 && Queue.Num() > 1 && Queue[0].Path.Equals(PlayingPath, ESearchCase::IgnoreCase))
+			A->Preload(Queue[1].Path);
 		bWasPlaying = S.bPlaying;
 		if (bEnded && Queue.Num() && Queue[0].Path.Equals(PlayingPath, ESearchCase::IgnoreCase))
 		{

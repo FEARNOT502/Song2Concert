@@ -1,5 +1,7 @@
 #include "Audio/S2CAudioSubsystem.h"
 #include "App/S2CVenues.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
 #include "S2CAudioRender.h"
 #include "S2CAudioSynthComponent.h"
 
@@ -45,9 +47,31 @@ struct FScopedFileDialogCom
 #endif
 }
 
+bool US2CAudioSubsystem::IsLiveAvailable() const
+{
+    static const TCHAR* Rooms[] = { TEXT("arena"), TEXT("dome"), TEXT("stadium"), TEXT("gymnastic-arena") };   // live.js LIVE_VENUES
+    const FString& Venue = S2C::FVenueCatalog::Current().VenueId;
+    for (const TCHAR* R : Rooms) if (Venue == R) return true;
+    return false;
+}
+
+bool US2CAudioSubsystem::WantLive(const S2CAudio::FTrack& ForTrack) const
+{
+    return IsLiveAvailable() && (LiveOverride.IsSet() ? LiveOverride.GetValue() : ForTrack.bLive);
+}
+
+void US2CAudioSubsystem::ToggleLive()
+{
+    check(IsInGameThread());
+    if (!Track || !IsLiveAvailable()) return;
+    LiveOverride = !WantLive(*Track);
+    UE_LOG(LogTemp, Log, TEXT("S2CAudio: LIVE %s"), LiveOverride.GetValue() ? TEXT("on") : TEXT("off"));
+    UseRoomImpulse();   // rebuilds the renderer in place when live mode (or the room's IR) changed
+}
+
 bool US2CAudioSubsystem::IsLiveTrack() const
 {
-    return Track.IsValid() && Track->bLive;
+    return Track.IsValid() && bLoadedLive;
 }
 
 bool US2CAudioSubsystem::OpenAudioFileDialog(FString& OutPath)
@@ -114,7 +138,23 @@ bool US2CAudioSubsystem::LoadAndPlay(const FString& Path)
     const uint64 Request = ++LoadSerial;
     const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
     const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile());
+    LiveOverride.Reset();
     UE_LOG(LogTemp, Log, TEXT("S2CAudio: room IR %s"), *IRPath);
+    // the song readied while the last one played: start it now
+    if (PreloadGenerator && PreloadTrack && PreloadPath.Equals(Absolute, ESearchCase::IgnoreCase) && PreloadIRPath == IRPath
+        && bPreloadLive == WantLive(*PreloadTrack))
+    {
+        UE_LOG(LogTemp, Log, TEXT("S2CAudio: %s was readied, starting at once"), *FPaths::GetCleanFilename(Absolute));
+        LoadedIRPath = IRPath;
+        bLoadedLive = bPreloadLive;
+        ++ImpulseSerial;
+        TSharedPtr<const S2CAudio::FTrack> ReadyTrack = MoveTemp(PreloadTrack);
+        TSharedPtr<S2CAudio::FGenerator> Ready = MoveTemp(PreloadGenerator);
+        PreloadPath.Reset();
+        ++PreloadSerial;
+        FinishLoad(Absolute, ReadyTrack, MoveTemp(Ready));
+        return true;
+    }
     LoadedIRPath = IRPath;
     ++ImpulseSerial;
     Async(EAsyncExecution::ThreadPool, [Weak, Request, Absolute, IRPath]()
@@ -143,10 +183,12 @@ void US2CAudioSubsystem::BeginRenderPreparation(uint64 Request, const FString& P
     // not retain them; its CPU-heavy FFT partitions are initialized off-thread.
     auto Reverb = S2CAudio::MakeConvolution(MoveTemp(IR));
     const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
-    Async(EAsyncExecution::ThreadPool, [Weak, Request, Path, NewTrack, Reverb = MoveTemp(Reverb)]() mutable
+    const bool bLive = WantLive(*NewTrack);
+    bLoadedLive = bLive;
+    Async(EAsyncExecution::ThreadPool, [Weak, Request, Path, NewTrack, bLive, Reverb = MoveTemp(Reverb)]() mutable
     {
         S2CAudio::InitConvolution(*Reverb);
-        auto Ready = MakeShared<S2CAudio::FGenerator>(NewTrack.ToSharedRef(), MoveTemp(Reverb));
+        auto Ready = MakeShared<S2CAudio::FGenerator>(NewTrack.ToSharedRef(), MoveTemp(Reverb), bLive);
         AsyncTask(ENamedThreads::GameThread, [Weak, Request, Path, NewTrack, Ready = MoveTemp(Ready)]() mutable
         {
             if (US2CAudioSubsystem* Self = Weak.Get(); Self && Self->LoadSerial == Request)
@@ -190,16 +232,20 @@ void US2CAudioSubsystem::FinishLoad(const FString& Path, TSharedPtr<const S2CAud
 
 bool US2CAudioSubsystem::EnsureSynth()
 {
-    if (IsValid(Synth) && Synth->IsRegistered() && Synth->IsActive()) return true;
+    if (IsValid(Synth) && Synth->IsPlaying()) return true;
     UWorld* World = GetWorld();
     if (!World || !World->GetAudioDevice().IsValid()) return false;
 
     DisposeSynth();
-    Synth = NewObject<US2CAudioSynthComponent>(this);
-    Synth->SetGenerator(Generator);
-    Synth->RegisterComponentWithWorld(World);
-    Synth->Start();
-    return Synth->IsActive();
+    // a sound of the song's renderer on a 2D audio component that outlives the map (the venue picker's change)
+    SongSound = NewObject<US2CSongSound>(this);
+    SongSound->Setup(Generator);
+    Synth = UGameplayStatics::CreateSound2D(World, SongSound, 1.f, 1.f, 0.f, nullptr, /*bPersistAcrossLevelTransition*/ true, /*bAutoDestroy*/ false);
+    if (!Synth) return false;
+    Synth->bIsUISound = true;
+    Synth->bAllowSpatialization = false;
+    Synth->Play();
+    return Synth->IsPlaying();
 }
 
 void US2CAudioSubsystem::DisposeSynth()
@@ -208,9 +254,10 @@ void US2CAudioSubsystem::DisposeSynth()
     {
         Synth->Stop();
         Synth->DestroyComponent();
-        Synth->SetGenerator(nullptr);
     }
     Synth = nullptr;
+    if (IsValid(SongSound)) SongSound->Setup(nullptr);
+    SongSound = nullptr;
 }
 
 void US2CAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -221,7 +268,8 @@ void US2CAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void US2CAudioSubsystem::HandleWorldCleanup(UWorld* World, bool, bool)
 {
-    if (!IsValid(Synth) || Synth->GetWorld() != World) return;
+    // the song's player outlives the map now (persistent 2D sound): the song goes on through the change
+    if (!IsValid(Synth) || Synth->GetWorld() != World || Synth->bIgnoreForFlushing) return;
     if (Transport.bPlaying)
     {
         // keep the place: the song carries on from here when the next map plays it
@@ -248,31 +296,80 @@ void US2CAudioSubsystem::UseRoomImpulse()
 {
     check(IsInGameThread());
     const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile());
-    if (!Track || IRPath == LoadedIRPath) return;
-    UE_LOG(LogTemp, Log, TEXT("S2CAudio: room changed, rebuilding with IR %s"), *IRPath);
+    if (!Track) return;
+    const bool bLive = WantLive(*Track);
+    if (IRPath == LoadedIRPath && bLive == bLoadedLive) return;
+    UE_LOG(LogTemp, Log, TEXT("S2CAudio: rebuilding with IR %s, live %s"), *IRPath, bLive ? TEXT("on") : TEXT("off"));
     const uint64 Request = ++ImpulseSerial;
     const TSharedPtr<const S2CAudio::FTrack> Same = Track;
     const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
-    Async(EAsyncExecution::ThreadPool, [Weak, Request, Same, IRPath]()
+    Async(EAsyncExecution::ThreadPool, [Weak, Request, Same, IRPath, bLive]()
     {
         FString Error;
         TArray<float> IR;
         const bool bDecoded = S2CAudio::DecodeImpulse(IRPath, IR, Error);
-        AsyncTask(ENamedThreads::GameThread, [Weak, Request, Same, IRPath, bDecoded, IR = MoveTemp(IR), Error = MoveTemp(Error)]() mutable
+        AsyncTask(ENamedThreads::GameThread, [Weak, Request, Same, IRPath, bLive, bDecoded, IR = MoveTemp(IR), Error = MoveTemp(Error)]() mutable
         {
             US2CAudioSubsystem* Self = Weak.Get();
             if (!Self || Self->ImpulseSerial != Request || Self->Track != Same) return;
             if (!bDecoded) { UE_LOG(LogTemp, Warning, TEXT("S2CAudio: room IR not read (%s), keeping the last room's"), *Error); return; }
             // as BeginRenderPreparation: the convolution's UObjects here, its FFT partitions off the game thread
             auto Reverb = S2CAudio::MakeConvolution(MoveTemp(IR));
-            Async(EAsyncExecution::ThreadPool, [Weak, Request, Same, IRPath, Reverb = MoveTemp(Reverb)]() mutable
+            Async(EAsyncExecution::ThreadPool, [Weak, Request, Same, IRPath, bLive, Reverb = MoveTemp(Reverb)]() mutable
             {
                 S2CAudio::InitConvolution(*Reverb);
-                auto Ready = MakeShared<S2CAudio::FGenerator>(Same.ToSharedRef(), MoveTemp(Reverb));
-                AsyncTask(ENamedThreads::GameThread, [Weak, Request, Same, IRPath, Ready = MoveTemp(Ready)]() mutable
+                auto Ready = MakeShared<S2CAudio::FGenerator>(Same.ToSharedRef(), MoveTemp(Reverb), bLive);
+                AsyncTask(ENamedThreads::GameThread, [Weak, Request, Same, IRPath, bLive, Ready = MoveTemp(Ready)]() mutable
                 {
                     US2CAudioSubsystem* Self = Weak.Get();
-                    if (Self && Self->ImpulseSerial == Request && Self->Track == Same) Self->SwapGenerator(MoveTemp(Ready), IRPath);
+                    if (Self && Self->ImpulseSerial == Request && Self->Track == Same) { Self->bLoadedLive = bLive; Self->SwapGenerator(MoveTemp(Ready), IRPath); }
+                });
+            });
+        });
+    });
+}
+
+void US2CAudioSubsystem::Preload(const FString& Path)
+{
+    check(IsInGameThread());
+    const FString Absolute = FPaths::ConvertRelativePathToFull(Path);
+    const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile());
+    if (PreloadPath.Equals(Absolute, ESearchCase::IgnoreCase) && PreloadIRPath == IRPath) return;   // readied or on its way (asked every frame)
+    if (Absolute.IsEmpty() || !FPaths::FileExists(Absolute)) return;
+    const uint64 Request = ++PreloadSerial;
+    PreloadPath = Absolute;
+    PreloadIRPath = IRPath;
+    PreloadTrack.Reset();
+    PreloadGenerator.Reset();
+    UE_LOG(LogTemp, Log, TEXT("S2CAudio: readying the next song %s"), *FPaths::GetCleanFilename(Absolute));
+    const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
+    // as LoadAndPlay: decode the song and the room's IR off the game thread, the convolution's UObjects on it, its
+    // FFT partitions and the renderer off it again; only the starting waits for the song's turn
+    Async(EAsyncExecution::ThreadPool, [Weak, Request, Absolute, IRPath]()
+    {
+        FString Error;
+        TSharedRef<S2CAudio::FTrack> Decoded = MakeShared<S2CAudio::FTrack>();
+        TArray<float> IR;
+        const bool bDecoded = S2CAudio::DecodeTrack(Absolute, *Decoded, Error) && S2CAudio::DecodeImpulse(IRPath, IR, Error);
+        AsyncTask(ENamedThreads::GameThread, [Weak, Request, Absolute, Decoded, bDecoded, IR = MoveTemp(IR), Error = MoveTemp(Error)]() mutable
+        {
+            US2CAudioSubsystem* Self = Weak.Get();
+            if (!Self || Self->PreloadSerial != Request) return;
+            if (!bDecoded) { UE_LOG(LogTemp, Warning, TEXT("S2CAudio: could not ready %s (%s)"), *Absolute, *Error); Self->PreloadPath.Reset(); return; }
+            auto Reverb = S2CAudio::MakeConvolution(MoveTemp(IR));
+            const bool bLive = Self->IsLiveAvailable() && Decoded->bLive;   // a new song: no override yet
+            Self->bPreloadLive = bLive;
+            Async(EAsyncExecution::ThreadPool, [Weak, Request, Decoded, bLive, Reverb = MoveTemp(Reverb)]() mutable
+            {
+                S2CAudio::InitConvolution(*Reverb);
+                auto Ready = MakeShared<S2CAudio::FGenerator>(Decoded, MoveTemp(Reverb), bLive);
+                AsyncTask(ENamedThreads::GameThread, [Weak, Request, Decoded, Ready = MoveTemp(Ready)]() mutable
+                {
+                    US2CAudioSubsystem* Self = Weak.Get();
+                    if (!Self || Self->PreloadSerial != Request) return;
+                    Self->PreloadTrack = Decoded;
+                    Self->PreloadGenerator = MoveTemp(Ready);
+                    UE_LOG(LogTemp, Log, TEXT("S2CAudio: next song ready"));
                 });
             });
         });
@@ -311,7 +408,7 @@ void US2CAudioSubsystem::Play()
     check(IsInGameThread());
     if (!Track) return;
     const FS2CPlaybackState State = GetPlaybackState();
-    if (State.bPlaying && IsValid(Synth) && Synth->IsRegistered() && Synth->IsActive()) return;
+    if (State.bPlaying && IsValid(Synth) && Synth->IsPlaying()) return;
 
     const bool bRestart = State.SongTimeSeconds >= FMath::Max(0.0, Transport.DurationSeconds - .05);
     if (bRestart) AdvanceEpoch(Transport);

@@ -33,6 +33,8 @@ class FGenerator final : public ISoundGenerator
 {
 public:
     FGenerator(TSharedRef<const FTrack> InTrack, TUniquePtr<FSourceEffectConvolutionReverb> Reverb);
+    /** bLive: live.js applied (App.jsx: the tags' guess, the LIVE toggle, only in the big rooms). */
+    FGenerator(TSharedRef<const FTrack> InTrack, TUniquePtr<FSourceEffectConvolutionReverb> Reverb, bool bLive);
 
     int32 OnGenerateAudio(float* OutAudio, int32 NumSamples) override;
     int32 GetDesiredNumSamplesToRenderPerCallback() const override { return RenderFrames * 2; }

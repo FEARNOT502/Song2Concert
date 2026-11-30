@@ -1,5 +1,6 @@
 #include "Show/S2CFanMap.h"
 
+#include "App/S2CVenues.h"
 #include "CanvasItem.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "TextureResource.h"
@@ -70,16 +71,26 @@ bool S2C::FFanMap::Init(AActor* Owner)
 		}
 	}
 
-	// fanMap: the box round the sticks and the stage, the stage (low z, low UE Y) at the top, 4 % to spare
+	// fanMap: the room as the desk sees it, the way from the console to the stage at the top (a 360 desk looks the
+	// other way from a GENERAL one); the box round the sticks and the stage in that frame, 4 % to spare
+	FVector2D Ahead(S2C::FVenueCatalog::Get().StageTargetUE() - S2C::FVenueCatalog::Get().FohEyeUE());
+	if (!Ahead.Normalize()) Ahead = FVector2D(0, -1);
+	const FRotator Rot(-90.f, float(FMath::RadiansToDegrees(FMath::Atan2(Ahead.Y, Ahead.X))), 0.f);   // looking down, up = Ahead
+	Right = FRotationMatrix(Rot).GetScaledAxis(EAxis::Y);
+	Up = FRotationMatrix(Rot).GetScaledAxis(EAxis::Z);
 	FBox Box = Sticks->GetComponentsBoundingBox(true);
 	for (const TArray<FVector>& Ring : Decks) for (const FVector& P : Ring) Box += P;
 	const FVector C = Box.GetCenter();
-	const double HalfH = FMath::Max(Box.GetExtent().Y, Box.GetExtent().X / Aspect) * 1.04, HalfW = HalfH * Aspect;
+	double ExtR = 0, ExtU = 0;   // the box's half extents along the picture's right and up
+	for (const double Sx : { -1.0, 1.0 }) for (const double Sy : { -1.0, 1.0 })
+	{
+		const FVector Corner(Box.GetExtent().X * Sx, Box.GetExtent().Y * Sy, 0);
+		ExtR = FMath::Max(ExtR, FMath::Abs(FVector::DotProduct(Corner, Right)));
+		ExtU = FMath::Max(ExtU, FMath::Abs(FVector::DotProduct(Corner, Up)));
+	}
+	const double HalfH = FMath::Max(ExtU, ExtR / Aspect) * 1.04, HalfW = HalfH * Aspect;
 	Eye = FVector(C.X, C.Y, Overhead);
 	TanHalf = float(HalfW / Overhead);
-	const FRotator Rot(-90.f, -90.f, 0.f);   // looking down, the picture's up towards -Y (the stage), its right +X
-	Right = FRotationMatrix(Rot).GetScaledAxis(EAxis::Y);
-	Up = FRotationMatrix(Rot).GetScaledAxis(EAxis::Z);
 
 	UTextureRenderTarget2D* RT = S2C::MakeScreenTarget(Owner, Aspect, Width);
 	UTextureRenderTarget2D* ShotRT = S2C::MakeScreenTarget(Owner, Aspect, Width);
@@ -158,9 +169,8 @@ void S2C::FFanMap::Present()
 			const double X = FVector::DotProduct(D, Right) / (Depth * TanHalf), Y = FVector::DotProduct(D, Up) / (Depth * TanHalf / Aspect);
 			return FVector2D((X + 1) * .5 * Size.X, (1 + Y) * .5 * Size.Y);   // (upside down, as the copy)
 		};
-		for (const TArray<FVector>& Ring : Decks)
-			for (int32 I = 0; I < Ring.Num(); ++I)
-				Canvas->K2_DrawLine(ToPixel(Ring[I]), ToPixel(Ring[(I + 1) % Ring.Num()]), 2.f, Outline);
+		// the stage's outline is not drawn (the user: the fan lights alone read better); the decks still frame the map
+		(void)ToPixel;
 	}
 	UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(World, Ctx);
 }
