@@ -263,7 +263,7 @@ def main():
         raise RuntimeError("load_level failed")
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     actors.destroy_actors([a for a in actors.get_all_level_actors() if str(a.get_folder_path()) == "Show"])
-    stats = {"house_sources": {}, "house_spot_proxies": 0, "stage_lights": {}, "skipped_screen_lights": 0}
+    stats = {"house_sources": {}, "house_lights": 0, "stage_lights": {}, "skipped_screen_lights": 0}
     with open(VENUE_JSON, encoding="utf-8") as source:
         screens = [ue(*wall["centre"]) for wall in json.load(source)["screenMeshes"] if wall["light"]]
     for i, light in enumerate(rig["lights"]):
@@ -287,15 +287,6 @@ def main():
             a = spot(p, ue(*settings["target"]), settings["intensity"], math.degrees(settings["angle"]), label, tags,
                      radius=(settings["distance"] or 30.0) * 100.0, inner=1.0 - settings["penumbra"])
             lights = [a.spot_light_component]
-        elif house and kind == "PointLight":
-            # The native house fade controls spot components. Opposing wide cones approximate the idle point source.
-            lights = [spot(p, p + unreal.Vector(0, 0, z), settings["intensity"], 89.0, "%s_%s" % (label, suffix), tags,
-                           radius=(settings["distance"] or 30.0) * 100.0, inner=0.85).spot_light_component
-                      for z, suffix in ((1, "up"), (-1, "down"))]
-        elif house and kind == "RectAreaLight":
-            candela = settings["intensity"] * settings["width"] * settings["height"]
-            source = spot(p, p + ue(*settings["normal"]), candela, 80.0, label, tags, radius=1800.0)
-            lights = [source.spot_light_component]
         elif kind == "PointLight":
             c = spawn(unreal.PointLight, p, label=label, tags=tags).point_light_component
             c.set_mobility(unreal.ComponentMobility.MOVABLE)
@@ -319,7 +310,7 @@ def main():
             component.set_editor_property("cast_shadows", bool(settings["shadow"]))
         if house:
             stats["house_sources"][kind] = stats["house_sources"].get(kind, 0) + 1
-            stats["house_spot_proxies"] += len(lights)
+            stats["house_lights"] += len(lights)
         else:
             stats["stage_lights"][kind] = stats["stage_lights"].get(kind, 0) + 1
 

@@ -1221,7 +1221,8 @@ private:
 	}
 	bool SelIsCurrent() const { const S2C::FRoom* R = SelRoom(); return R && R->Map == S2C::FVenueCatalog::Current().Map; }
 	const S2C::FVenueCatalog& SelCatalog() const { const S2C::FRoom* R = SelRoom(); return R ? S2C::FVenueCatalog::For(*R) : S2C::FVenueCatalog::Get(); }
-	bool SelIsDome() const { const S2C::FRoom* R = SelRoom(); return R && R->MapKey == TEXT("dome"); }   // the block map is the dome's GENERAL plan
+	bool SelIsTheater() const { const auto* Room = SelRoom(); return Room && Room->VenueId == TEXT("theater"); }
+	bool HasVenueMap() const { return VenueMap && VenueMap->HasMap(); }
 
 	/** Another room: pause the song, open that map with the chosen seat (the director there resumes the song). */
 	void TravelTo(const S2C::FRoom& Room, const FString& Seat)
@@ -1233,7 +1234,8 @@ private:
 		UE_LOG(LogTemp, Log, TEXT("Venue picker: %s (%s %s) ?%s"), *Room.MapPath(), *Room.VenueId, *Room.Mode, *Options);
 		UGameplayStatics::OpenLevel(PC, FName(*Room.MapPath()), true, Options);
 	}
-	TSharedPtr<SS2CDomeMap> DomeMap;
+	TSharedPtr<SS2CVenueMap> VenueMap;
+	TSharedPtr<SHorizontalBox> FloorTabs;
 	TArray<TSharedPtr<FOption>> BlockOptions, RowOptions, SeatOptions;
 	TSharedPtr<FOption> SelBlock, SelRow, SelSeat;
 	TSharedPtr<SComboBox<TSharedPtr<FOption>>> BlockCombo, RowCombo, SeatCombo;
@@ -1290,13 +1292,28 @@ private:
 		const S2C::FVenueCatalog& V = SelCatalog();
 		const S2C::FRoom* Room = SelRoom();
 		const FString RoomMap = Room ? Room->Map : FString();
-		if (BlocksFor != RoomMap) { BlockOptions.Reset(); BlocksFor = RoomMap; }
+		if (BlocksFor != RoomMap)
+		{
+			BlockOptions.Reset();
+			BlocksFor = RoomMap;
+			if (VenueMap) VenueMap->SetMapKey(Room ? Room->MapKey : FString());
+			if (FloorTabs)
+			{
+				FloorTabs->ClearChildren();
+				if (HasVenueMap())
+				{
+					const auto& Floors = VenueMap->Floors();
+					for (int32 Floor = 0; Floor < Floors.Num(); ++Floor)
+						FloorTabs->AddSlot().AutoWidth()[FloorButton(Floors[Floor], Floor)];
+				}
+			}
+		}
 		if (BlockOptions.IsEmpty())
 		{
 			// Modals.jsx DOME_TIERS: the blocks under their floor's <optgroup>
 			static const TCHAR* Tiers[][2] = { { TEXT("A"), TEXT("1F INFIELD LOWER (A)") }, { TEXT("B"), TEXT("1F INFIELD UPPER (B)") }, { TEXT("F"), TEXT("1F OUTFIELD (F)") },
 				{ TEXT("G"), TEXT("1F EXCITE SEATS (G)") }, { TEXT("C"), TEXT("BALCONY (C)") }, { TEXT("S"), TEXT("SUITES (S)") }, { TEXT("D"), TEXT("2F LOWER (D)") }, { TEXT("E"), TEXT("2F UPPER (E)") } };
-			BlockOptions.Add(MakeShared<FOption>(FOption{ TEXT("FOH"), 0 }));   // <option value="FOH">FOH (ARENA)</option>
+			if (!SelIsTheater()) BlockOptions.Add(MakeShared<FOption>(FOption{ TEXT("FOH"), 0 }));   // <option value="FOH">FOH (ARENA)</option>
 			TSet<FString> Placed;
 			for (const auto& Tier : Tiers)
 			{
@@ -1313,9 +1330,22 @@ private:
 		const FString Block = bHere ? Director->SeatBlock : V.DefaultBlock;
 		SelBlock.Reset();
 		for (const TSharedPtr<FOption>& O : BlockOptions) if (O->Value >= 0 && O->Text == Block) SelBlock = O;
+		if (!SelBlock && !BlockOptions.IsEmpty()) SelBlock = BlockOptions[0];
 		if (BlockCombo) { BlockCombo->RefreshOptions(); BlockCombo->SetSelectedItem(SelBlock); }
-		if (SelBlock) MapFloor = FMath::Max(0, SS2CDomeMap::FloorOf(SelBlock->Text));
+		MapFloor = HasVenueMap() && SelBlock ? FMath::Max(0, VenueMap->FloorOf(SelBlock->Text)) : 0;
 		FillRows(bHere ? Director->SeatRow : V.DefaultRow, bHere ? Director->SeatNum : V.DefaultNum);
+	}
+
+	void PickMapBlock(const FString& Block)
+	{
+		for (const auto& Option : BlockOptions)
+		{
+			if (Option->Value < 0 || Option->Text != Block) continue;
+			SelBlock = Option;
+			if (BlockCombo) BlockCombo->SetSelectedItem(Option);
+			FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1);
+			break;
+		}
 	}
 
 	bool SameSeat() const
@@ -1369,12 +1399,17 @@ private:
 	}
 
 	// DomeBlockMap.jsx: the floor tabs (left-2 top-2, border white/15, bg black/70, 9 px tracking 0.2em; px-2 py-1)
-	TSharedRef<SWidget> FloorButton(const TCHAR* Title, int32 Floor)
+	TSharedRef<SWidget> FloorButton(const FString& Title, int32 Floor)
 	{
-		return Hoverable(Bare(), FMargin(0), [this, Floor] { MapFloor = Floor; DomeMap->ResetZoom(); }, [this, Title, Floor](TAttribute<bool> H) -> TSharedRef<SWidget>
+		return Hoverable(Bare(), FMargin(0), [this, Title, Floor]
+		{
+			MapFloor = Floor;
+			VenueMap->ResetZoom();
+			if (SelIsTheater()) PickMapBlock(Title);
+		}, [this, Title, Floor](TAttribute<bool> H) -> TSharedRef<SWidget>
 		{
 			return SNew(SBorder).Padding(FMargin(8, 4)).BorderImage(Fill(FLinearColor::Transparent))
-				[ Line(T(Title), Mono(9, 200), MakeAttributeLambda([this, Floor, H] { return FSlateColor(Floor == MapFloor ? FLinearColor::White : H.Get() ? Ink : S2CUi::N500()); })) ];
+				[ Line(FText::FromString(Title), Mono(9, 200), MakeAttributeLambda([this, Floor, H] { return FSlateColor(Floor == MapFloor ? FLinearColor::White : H.Get() ? Ink : S2CUi::N500()); })) ];
 		});
 	}
 
@@ -1451,7 +1486,7 @@ private:
 		auto Cur = [this]() -> const S2C::FVenueInfo* { return SelInfo(); };
 		auto Avail = [this] { const S2C::FRoom* R = SelRoom(); return R && R->bInBuild; };
 		auto Shown = [Avail] { return Avail() ? EVisibility::Visible : EVisibility::Collapsed; };
-		auto DomeShown = [this, Avail] { return Avail() && SelIsDome() ? EVisibility::Visible : EVisibility::Collapsed; };
+		auto PlanShown = [this, Avail] { return Avail() && HasVenueMap() ? EVisibility::Visible : EVisibility::Collapsed; };
 		return SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()[ Header(TEXT("Choose a venue"), 26, FMargin(32, 20)) ]
 			+ SVerticalBox::Slot().FillHeight(1).Padding(FMargin(32))
@@ -1474,8 +1509,8 @@ private:
 								[
 									SNew(SOverlay)
 									+ SOverlay::Slot()
-									[ SAssignNew(DomeMap, SS2CDomeMap)
-										.Visibility_Lambda([this, Avail] { return Avail() && SelIsDome() ? EVisibility::Visible : EVisibility::Hidden; })
+									[ SAssignNew(VenueMap, SS2CVenueMap)
+										.Visibility_Lambda([this, Avail] { return Avail() && HasVenueMap() ? EVisibility::Visible : EVisibility::Hidden; })
 										.Selected_Lambda([this] { return SelBlock ? SelBlock->Text : FString(); })
 										.Floor_Lambda([this] { return MapFloor; })
 										.Seat_Lambda([this]
@@ -1485,40 +1520,46 @@ private:
 													return FVector2D(Seat->Web.X, Seat->Web.Z);
 											return FVector2D(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
 										})
-										.OnPick_Lambda([this](const FString& Block)
+										.IsBlockSelectable_Lambda([this](const FString& Block) { return SelCatalog().Rows.Contains(Block); })
+										.OnPick_Lambda([this](const FString& Block) { PickMapBlock(Block); })
+										.OnPickSeat_Lambda([this](const FString& Block, const FString& Row, int32 Num)
 										{
-											for (const auto& Option : BlockOptions)
-												if (Option->Value >= 0 && Option->Text == Block) { SelBlock = Option; BlockCombo->SetSelectedItem(Option); FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1); break; }
+											PickMapBlock(Block);
+											for (const auto& Option : RowOptions)
+											{
+												if (Option->Text != Row) continue;
+												SelRow = Option;
+												if (RowCombo) RowCombo->SetSelectedItem(Option);
+												FillSeats(Num);
+												break;
+											}
 										}) ]
 									+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(8)
 									[
-										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(DomeShown)
+										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(PlanShown)
 										[
-											SNew(SHorizontalBox)
-											+ SHorizontalBox::Slot().AutoWidth()[ FloorButton(TEXT("1F"), 0) ]
-											+ SHorizontalBox::Slot().AutoWidth()[ FloorButton(TEXT("BALCONY"), 1) ]
-											+ SHorizontalBox::Slot().AutoWidth()[ FloorButton(TEXT("2F"), 2) ]
+											SAssignNew(FloorTabs, SHorizontalBox)
 										]
 									]
 									// the block under the pointer (left-2 bottom-2, 10 px tracking 0.15em neutral-300)
 									+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(8)
 									[
 										SNew(SBorder).Padding(FMargin(9, 5)).BorderImage(Outline(White(.15f), Srgb(0, .7f)))
-										.Visibility_Lambda([this, Avail] { return Avail() && SelIsDome() && DomeMap && !DomeMap->GetHover().IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
-										[ Line(MakeAttributeLambda([this] { return FText::FromString(DomeMap ? DomeMap->GetHover() : FString()); }), Mono(10, 150), S2CUi::N300()) ]
+										.Visibility_Lambda([this, Avail] { return Avail() && HasVenueMap() && !VenueMap->GetHover().IsEmpty() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+										[ Line(MakeAttributeLambda([this] { return FText::FromString(VenueMap ? VenueMap->GetHover() : FString()); }), Mono(10, 150), S2CUi::N300()) ]
 									]
 									+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(8)
 									[
-										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(DomeShown)
+										SNew(SBorder).Padding(1).BorderImage(Outline(White(.15f), Srgb(0, .7f))).Visibility_Lambda(PlanShown)
 										[
 											SNew(SVerticalBox)
-											+ SVerticalBox::Slot().AutoHeight()[ ZoomButton(TEXT("+"), [this] { DomeMap->ZoomCentre(1.6f); }) ]
+											+ SVerticalBox::Slot().AutoHeight()[ ZoomButton(TEXT("+"), [this] { VenueMap->ZoomCentre(1.6f); }) ]
 											+ SVerticalBox::Slot().AutoHeight()[ Rule(White(.15f)) ]
-											+ SVerticalBox::Slot().AutoHeight()[ ZoomButton(TEXT("−"), [this] { DomeMap->ZoomCentre(1.f / 1.6f); }) ]
+											+ SVerticalBox::Slot().AutoHeight()[ ZoomButton(TEXT("−"), [this] { VenueMap->ZoomCentre(1.f / 1.6f); }) ]
 											+ SVerticalBox::Slot().AutoHeight()
-											[ SNew(SVerticalBox).Visibility_Lambda([this] { return DomeMap && DomeMap->GetZoom() > 1.f ? EVisibility::Visible : EVisibility::Collapsed; })
+											[ SNew(SVerticalBox).Visibility_Lambda([this] { return VenueMap && VenueMap->GetZoom() > 1.f ? EVisibility::Visible : EVisibility::Collapsed; })
 												+ SVerticalBox::Slot().AutoHeight()[ Rule(White(.15f)) ]
-												+ SVerticalBox::Slot().AutoHeight()[ ZoomButton(TEXT("1:1"), [this] { DomeMap->ResetZoom(); }, 10) ] ]
+												+ SVerticalBox::Slot().AutoHeight()[ ZoomButton(TEXT("1:1"), [this] { VenueMap->ResetZoom(); }, 10) ] ]
 										]
 									]
 								]
@@ -1553,7 +1594,7 @@ private:
 							+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
 							[
 								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[ Line(T(TEXT("SEAT · BLOCK / ROW / NO.")), Mono(9, 200), Dim) ]
+								+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)[ Line(MakeAttributeLambda([this] { return T(SelIsTheater() ? TEXT("SEAT · FLOOR / ROW / NO.") : TEXT("SEAT · BLOCK / ROW / NO.")); }), Mono(9, 200), Dim) ]
 								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 								[ Line(MakeAttributeLambda([this] { return FText::FromString(SelBlock && SelRow && SelSeat ? FString::Printf(TEXT("%s · ROW %s · SEAT %d"), *SelBlock->Text, *SelRow->Text, SelSeat->Value)
 									: SelBlock && SelBlock->Text == TEXT("FOH") ? FString(TEXT("FOH · ARENA")) : FString()); }), Mono(11, 0), Accent) ]
@@ -1562,8 +1603,8 @@ private:
 							[
 								SNew(SHorizontalBox)
 								+ SHorizontalBox::Slot().FillWidth(1).Padding(0, 0, 8, 0)
-								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(T(TEXT("BLOCK")), Mono(9, 200), S2CUi::N500()) ]
-								  + SVerticalBox::Slot().AutoHeight()[ Combo(BlockCombo, &BlockOptions, &SelBlock, [this] { MapFloor = FMath::Max(0, SS2CDomeMap::FloorOf(SelBlock->Text)); FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1); }) ] ]
+								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(MakeAttributeLambda([this] { return T(SelIsTheater() ? TEXT("FLOOR") : TEXT("BLOCK")); }), Mono(9, 200), S2CUi::N500()) ]
+								  + SVerticalBox::Slot().AutoHeight()[ Combo(BlockCombo, &BlockOptions, &SelBlock, [this] { if (HasVenueMap()) MapFloor = FMath::Max(0, VenueMap->FloorOf(SelBlock->Text)); FillRows(SelRow ? SelRow->Value : 1, SelSeat ? SelSeat->Value : 1); }) ] ]
 								+ SHorizontalBox::Slot().FillWidth(1).Padding(0, 0, 8, 0)
 								[ SNew(SVerticalBox) + SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)[ Line(T(TEXT("ROW")), Mono(9, 200), S2CUi::N500()) ]
 								  + SVerticalBox::Slot().AutoHeight()

@@ -20,7 +20,9 @@ class UMaterialParameterCollection;
 class UMaterialInterface;
 class ULocalFogVolumeComponent;
 class UInstancedStaticMeshComponent;
+class UStaticMeshComponent;
 class USpotLightComponent;
+class ULightComponent;
 class UExponentialHeightFogComponent;
 class UFont;
 class UMaterialInstanceDynamic;
@@ -134,6 +136,8 @@ private:
 	struct FPose
 	{
 		S2C::WebRig::FFixture Fixture;
+		TOptional<S2C::WebRig::FFixture> SectorCue;
+		double SectorYaw = 0;
 		S2C::WebRig::FMover Mover;
 		FVector HeadPivot = FVector::ZeroVector, RestLens = FVector::ZeroVector;
 		FVector PosedHead = FVector::ZeroVector;
@@ -155,15 +159,19 @@ private:
 	struct FFlashBank
 	{
 		bool bBlinder = true;
-		TObjectPtr<UInstancedStaticMeshComponent> Beam, Face, Flare;
+		TObjectPtr<UInstancedStaticMeshComponent> Beam, Flare;
+		TMap<UInstancedStaticMeshComponent*, TArray<int32>> Faces; // instance index -> flash unit, INDEX_NONE if unmatched
 		TArray<TObjectPtr<USpotLightComponent>> Lights;
 		TArray<float> Level;
 		float Candela = 0.f;
 	};
 	TArray<FFlashBank> Flashes;
+	void BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshComponent*>& Taken);
 	void DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt);
 
 	void FindRig();
+	void ConfigureRoundCues(FBeamSet& Set);
+	FBox BeamRoomBounds = FBox(FVector(-110, -35, -1), FVector(110, 198, 63));
 	void BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
 	void DriveFixtureParts(FBeamSet& Set);
 	void ReadPlayback(float Dt);
@@ -240,7 +248,7 @@ private:
 	bool CallAudio(FName Function, TFunctionRef<void(UFunction*, uint8*)> SetArgs, TFunctionRef<void(UFunction*, uint8*)> ReadOut) const;
 
 	TArray<FBeamSet> Beams;
-	TArray<TPair<TObjectPtr<USpotLightComponent>, float>> HouseSpots;   // light, intensity with the house up
+	TArray<TPair<TObjectPtr<ULightComponent>, float>> HouseLights;   // light, intensity with the house up
 	TArray<TObjectPtr<USpotLightComponent>> KeyLights;
 	TArray<TObjectPtr<USpotLightComponent>> MoverLights;               // follow the first beams of the "spot" set
 	TObjectPtr<UExponentialHeightFogComponent> Fog;
