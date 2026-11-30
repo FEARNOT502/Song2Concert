@@ -170,6 +170,10 @@ private:
 	void DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt);
 
 	void FindRig();
+	void FindTheaterRig(bool bConcert, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
+	void BindTheaterParts(const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
+	void DriveTheaterRig(float Dt);
+	void DriveTheaterSurfaces();
 	void ConfigureRoundCues(FBeamSet& Set);
 	FBox BeamRoomBounds = FBox(FVector(-110, -35, -1), FVector(110, 198, 63));
 	void BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
@@ -249,6 +253,26 @@ private:
 
 	TArray<FBeamSet> Beams;
 	TArray<TPair<TObjectPtr<ULightComponent>, float>> HouseLights;   // light, intensity with the house up
+	enum class ETheaterLight : uint8 { Workbench, Shelf, FrontA, FrontB, Wash, Back, Follow };
+	struct FTheaterLight
+	{
+		TObjectPtr<USpotLightComponent> Light;
+		ETheaterLight Role;
+	};
+	struct FTheaterFixture
+	{
+		FTransform BeamRest;
+		FVector Direction = FVector::ForwardVector;
+		FLinearColor Colour = FLinearColor::Black;
+		float Level = 0.f;
+	};
+	TObjectPtr<UInstancedStaticMeshComponent> TheaterBeams;
+	TObjectPtr<UMaterialInstanceDynamic> TheaterApron;
+	TArray<FPartBank> TheaterParts;
+	TArray<FTheaterFixture> TheaterFixtures;
+	TArray<FTheaterLight> TheaterLights;
+	double TheaterAimTime = 0.0;
+	bool bTheaterConcert = false;
 	TArray<TObjectPtr<USpotLightComponent>> KeyLights;
 	TArray<TObjectPtr<USpotLightComponent>> MoverLights;               // follow the first beams of the "spot" set
 	TObjectPtr<UExponentialHeightFogComponent> Fog;

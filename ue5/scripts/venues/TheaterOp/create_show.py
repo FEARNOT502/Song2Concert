@@ -314,8 +314,8 @@ def main():
         else:
             stats["stage_lights"][kind] = stats["stage_lights"].get(kind, 0) + 1
 
-    # Keep the exported concert fixture targets until the director has Theater profiles.
-    host = spawn(unreal.StaticMeshActor, unreal.Vector(), label="TheaterOp_Beams")
+    # Keep the authored optics and fixture order for the runtime concert cues.
+    host = spawn(unreal.StaticMeshActor, unreal.Vector(), label="TheaterOp_Beams", tags=["S2C.TheaterBeams"])
     comp = add_ism(host, "ConcertBeams", cone)
     comp.set_material(0, beam_mat)
     comp.set_num_custom_data_floats(6)

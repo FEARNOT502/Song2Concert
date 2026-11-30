@@ -283,9 +283,8 @@ def main():
         else:
             stats["stage_lights"].append(label)
 
-    # OPEN PIT uses the musical preset. The existing dome director has no
-    # musical or theater fixture roles, so keep the exported optics authored here.
-    host = spawn(unreal.StaticMeshActor, unreal.Vector(), label="Theater_Beams")
+    # Keep the authored optics and fixture order for the runtime musical cues.
+    host = spawn(unreal.StaticMeshActor, unreal.Vector(), label="Theater_Beams", tags=["S2C.TheaterBeams"])
     comp = add_ism(host, "MusicalBeams", cone)
     comp.set_material(0, beam_mat)
     comp.set_num_custom_data_floats(6)

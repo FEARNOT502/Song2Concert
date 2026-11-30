@@ -71,3 +71,11 @@
 
 1. 작업 트리에서 `node ../../node_modules/vite/bin/vite.js build --configLoader native`를 실행한다. 이어서 이 폴더의 `export-seats.mjs`, `export-scene.mjs`, `export-crowd.mjs`, `export-rig.mjs`, `export-screens.mjs`를 순서대로 실행한다.
 2. `ue5/scripts/venues/TheaterOp/`의 `import_scene.py`, `convert_materials.py`, `fix_collision.py`, `assemble_map.py`, `create_crowd.py`, `create_show.py`, `create_screens.py`를 차례로 UE 커맨드렛(`-run=pythonscript`)에서 실행한다. 장면 메시 수가 바뀌면 먼저 `/Game/Porting/TheaterOp`과 `/Game/Maps/TheaterOp`을 지운다. 재임포트는 사라진 메시를 지우지 않는다.
+
+## 3단계 곡 구동 (2026-11-30)
+
+- 웹의 기구 순서에 맞춰 백라이트 8개, 측면 붐 10개, 윙 4개, FOH 14개, 추적등 2개에 디렉터의 곡 에너지와 팔레트를 적용한다. 백라이트 빔과 그 헤드·요크·렌즈가 같은 방향을 따른다. 나머지 기구는 웹의 고정 조준을 유지한다.
+- 정면 스폿 두 개가 팔레트 A·B를 섞고, 무대 워시·백라이트가 팔레트 A·B와 곡 에너지에 맞춰 세트를 비춘다. 앞쪽 스트립은 팔레트 A를 써서 객석등과 함께 페이드된다.
+- 렌즈 `I_Mesh_104` 38개는 기구별 색과 밝기를 쓴다. 웹과 같이 같은 곡의 팔레트는 유지되며, 구간에 따른 차이는 에너지와 무빙 각도, 기구별 밝기의 변화로 나타난다.
+- 최종 Win64 패키지 `20261130-200524-488-28008`에서 1F 9열 23번의 웹 20·42·52·114초와 UE 20.01·42.00·52.01·114.01초를 비교했다. 보라·주황 백라이트가 무대를 쓸고, 코러스에서 무대 워시가 두드러진다. 같은 시각의 개별 빔 기울기와 폭은 웹과 차이가 있고 UE의 객석 윤곽은 더 어둡다.
+- 로그는 `.ue5-local/captures/stage3/TheaterOp/game.log`에 있다. 비교 시트는 같은 폴더의 `pair-web-ue.jpg`와 원본 화면비를 유지한 `pair-full.jpg`다.

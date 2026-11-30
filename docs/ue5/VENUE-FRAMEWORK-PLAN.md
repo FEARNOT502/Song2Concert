@@ -175,5 +175,15 @@
 
 - 재생 중에 맵을 바꾸면 그 곡은 이전 방 IR로 계속 나온다(새 IR은 다음 곡부터).
 - 실제 게임 HUD에서 블록 지도 콤보·좌석 점 표시(Codex는 Slate 자동화로만 확인했다)
-- 시어터 곡별 리그·무대 색, 관객 림·워시
+- 관객 림·워시
 - 360 프리코러스 밝기와 코러스 빔 교차 패턴 차이
+
+### 2026-11-30 시어터 3단계
+
+- OPEN PIT는 추적등 두 개와 빔, 선반 워시 두 개, 작업대 키를 재생 상태와 곡 에너지로 구동한다. OP SEATING은 백라이트 8개, 붐 10개, 윙 4개, FOH 14개, 추적등 2개와 무대 조명 6개를 웹의 팔레트·에너지·조준 규칙으로 구동한다.
+- OPEN PIT 선반의 파랑·청록·초록 변화와 OP SEATING 무대의 정면·후면 워시를 적용했다. 두 모드의 앞쪽 스트립과 렌즈는 팔레트와 기구 밝기를 따른다. 기존 시어터 맵에서 리그를 연결하며, 이후 스크립트로 맵을 재생성할 때는 빔 뱅크에 태그가 붙는다.
+- UE 5.8 에디터 빌드 성공. `Automation RunTests Song2Concert` 8/8 통과(`.ue5-local/logs/stage3-automation-retry.log`).
+- 기존 통합 쿡에 3단계 실행 파일을 얹은 예비 실행은 13/13 통과했다. 맵 11개에서 쇼 틱이 실행됐고 두 좌석 URL은 요청한 위치로 이동했다. 새 쿡의 결과와 구별해 `.ue5-local/captures/stage3-provisional/results-all-13.csv`에 기록했다.
+- 최종 Win64 Development 패키지는 `20261130-200524-488-28008`이다. 공용 UAT 잠금이 풀린 뒤 작업 트리의 파일 기반 캐시로 쿡·패키징을 마쳤다(`.ue5-local/logs/stage3-package-retry.log`).
+- 같은 패키지에서 OPEN PIT의 빔 2개와 무대 광원 5개, OP SEATING의 빔 38개와 무대 광원 6개를 연결했다. `.ue5-local/captures/stage3/{Theater,TheaterOp}/pair-full.jpg`에 20·42·52·114초의 웹·UE 비교를 남겼다. 두 렌더러의 캡처 시점 차이는 최대 0.02초다. OPEN PIT의 선반 색 변화와 OP SEATING 백라이트의 움직임을 확인했다. 선반 채도, 개별 빔의 기울기·폭, 객석 윤곽에는 차이가 남는다.
+- 최종 패키지에서 맵 11개와 좌석 URL 두 가지가 **13/13** 통과했다. 아레나 FOH와 시어터 1F 행 키 1000의 1번 좌석 이동도 로그에서 확인했다. 결과는 `.ue5-local/captures/stage3/package-results.csv`에 있다.

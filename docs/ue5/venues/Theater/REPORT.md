@@ -60,3 +60,11 @@ Codex가 멈춘 뒤 Claude Code(서브에이전트)가 아래를 더했다. 아�
 
 1. `npm.cmd run build -- --configLoader native` 뒤 이 폴더의 `export-seats.mjs`, `export-scene.mjs`, `export-crowd.mjs`, `export-rig.mjs`, `export-screens.mjs`를 순서대로 실행한다.
 2. `ue5/scripts/venues/Theater/`의 `import_scene.py`, `convert_materials.py`, `fix_collision.py`, `assemble_map.py`, `create_crowd.py`, `create_show.py`, `create_screens.py`를 차례로 UE 커맨드렛(`-run=pythonscript`)에서 실행한다.
+
+## 3단계 곡 구동 (2026-11-30)
+
+- 디렉터가 시어터의 빔 뱅크와 기존 `S2C.StageSpot` 광원을 연결한다. 추적등 두 개와 빔은 웹과 같이 보컬 마크에 조준한 상태에서 재생에 맞춰 올라오고 정지 시 내려간다.
+- `theater-lab.js`의 에너지 곡선을 적용했다. 에너지가 0.32에서 0.89 사이로 올라가면 두 선반 워시가 파랑에서 초록으로 보간되고, 작업대 키는 420 cd에서 180 cd까지 낮아진다. 무대 세트는 두 워시와 작업대 키를 직접 받으며 앞쪽 스트립은 팔레트 색으로 객석등과 함께 페이드된다.
+- 렌즈 `I_Mesh_98` 38개에 기구별 색과 밝기를 적용한다. 추적등은 웹의 5600 K를 유지한다.
+- 최종 Win64 패키지 `20261130-200524-488-28008`에서 1F 9열 23번을 기준으로 웹 20·42·52·114초와 UE 20.00·42.02·52.00·114.01초를 비교했다. 추적등 빔 두 개가 무대로 모이고 선반이 파랑 → 청록 → 초록 → 파랑으로 바뀐다. UE 선반은 웹보다 어둡고 색이 더 진하며, 객석 윤곽은 웹에서 더 잘 보인다.
+- 로그는 `.ue5-local/captures/stage3/Theater/game.log`에 있다. 비교 시트는 같은 폴더의 `pair-web-ue.jpg`와 원본 화면비를 유지한 `pair-full.jpg`다.

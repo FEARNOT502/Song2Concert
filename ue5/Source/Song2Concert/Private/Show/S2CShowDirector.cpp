@@ -828,6 +828,7 @@ void AS2CShowDirector::FindRig()
 	}
 	BankTaken.Reset();
 	const S2C::FRoom& Room = S2C::FVenueCatalog::Current();
+	if (Room.VenueId == TEXT("theater")) FindTheaterRig(Room.Mode == TEXT("op"), FixtureMeshes);
 	const bool bRound = Room.Mode == TEXT("360");
 	if (bRound) ReadRoundBeamBounds(Room.MapKey, BeamRoomBounds);
 	for (FBeamSet& Set : Beams)
@@ -1026,6 +1027,7 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 	ApplyParameters();
 	DriveBeams(Dt);
 	DriveLights();
+	DriveTheaterRig(Dt);
 	CapturePreview();
 	// -S2CShotAt=<song seconds>[,...] with -S2CShotDir=<dir>: a screenshot of the game view at those song times
 	// (named by the song time and the part), to review the show against the web
@@ -1312,6 +1314,7 @@ void AS2CShowDirector::SetEffects(bool bOn)
 {
 	bEffects = bOn;
 	for (FBeamSet& Set : Beams) if (Set.Ism) Set.Ism->SetVisibility(bOn);
+	if (TheaterBeams) TheaterBeams->SetVisibility(bOn);
 	for (FFlashBank& Bank : Flashes) if (Bank.Beam) Bank.Beam->SetVisibility(bOn);
 	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
 	{
