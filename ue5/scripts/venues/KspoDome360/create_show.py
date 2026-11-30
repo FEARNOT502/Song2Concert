@@ -60,6 +60,22 @@ def new_material(name):
     return unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, MATERIAL_DIR, unreal.Material, unreal.MaterialFactoryNew())
 
 
+def beam_material_instance(parent_mat, intensity):
+    path = MATERIAL_DIR + "/MI_S2C_Beam"
+    if LIB.does_asset_exist(path):
+        mi = unreal.load_asset(path)
+    else:
+        mi = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            "MI_S2C_Beam", MATERIAL_DIR, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew()
+        )
+    mi.set_editor_property("parent", parent_mat)
+    MEL.set_material_instance_scalar_parameter_value(mi, "BeamIntensity", float(intensity))
+    MEL.update_material_instance(mi)
+    if not LIB.save_loaded_asset(mi):
+        raise RuntimeError("could not save " + path)
+    return mi
+
+
 def custom(mat, x, y, code, inputs, out=unreal.CustomMaterialOutputType.CMOT_FLOAT1, desc=""):
     c = MEL.create_material_expression(mat, unreal.MaterialExpressionCustom, x, y)
     c.set_editor_property("code", code)
@@ -257,7 +273,7 @@ def main():
         reach = 64.0  # gymnastic-arena-plan.js, KR1 reach
     mpc = unreal.load_asset(MPC_PATH)
     cone = unreal.load_asset("/Game/Porting/Show/SM_S2C_BeamVolume")
-    beam_mat = unreal.load_asset("/Game/Porting/Materials/M_S2C_Beam")
+    beam_mat = beam_material_instance(unreal.load_asset("/Game/Porting/Materials/M_S2C_Beam"), 0.62)
     lens_mat = unreal.load_asset("/Game/Porting/Materials/M_S2C_FixtureLens")
     stick_mat = stick_material(mpc, fan_room)
     billboard = unreal.load_asset("/Engine/BasicShapes/Plane")
@@ -394,7 +410,7 @@ def main():
         haze = spawn(unreal.LocalFogVolume, ue(x, y, z), label="Show_LocalHaze_%d" % i, tags=["S2C.LocalHaze"])
         haze.set_actor_scale3d(unreal.Vector(radius / 5.0, radius / 5.0, radius / 5.0))
         local = haze.get_component_by_class(unreal.LocalFogVolumeComponent)
-        _set(local, {"radial_fog_extinction": 0.045, "height_fog_extinction": 0.035,
+        _set(local, {"radial_fog_extinction": 0.025, "height_fog_extinction": 0.020,
                      "height_fog_falloff": 350.0, "fog_phase_g": 0.42,
                      "fog_albedo": unreal.LinearColor(0.93, 0.87, 0.83, 1),
                      "fog_emissive": unreal.LinearColor(0.003, 0.0018, 0.0012, 1)})
@@ -406,7 +422,7 @@ def main():
                  ("auto_exposure_method", unreal.AutoExposureMethod.AEM_MANUAL),
                  ("override_auto_exposure_apply_physical_camera_exposure", True),
                  ("auto_exposure_apply_physical_camera_exposure", False),
-                 ("override_auto_exposure_bias", True), ("auto_exposure_bias", 0.0),
+                 ("override_auto_exposure_bias", True), ("auto_exposure_bias", 0.12),
                  ("override_bloom_intensity", True), ("bloom_intensity", 0.38),
                  ("override_bloom_threshold", True), ("bloom_threshold", 1.2)):
         s.set_editor_property(k, v)

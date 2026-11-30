@@ -57,6 +57,22 @@ def new_material(name):
     return unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, MATERIAL_DIR, unreal.Material, unreal.MaterialFactoryNew())
 
 
+def beam_material_instance(parent_mat, intensity):
+    path = MATERIAL_DIR + "/MI_S2C_Beam"
+    if LIB.does_asset_exist(path):
+        mi = unreal.load_asset(path)
+    else:
+        mi = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            "MI_S2C_Beam", MATERIAL_DIR, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew()
+        )
+    mi.set_editor_property("parent", parent_mat)
+    MEL.set_material_instance_scalar_parameter_value(mi, "BeamIntensity", float(intensity))
+    MEL.update_material_instance(mi)
+    if not LIB.save_loaded_asset(mi):
+        raise RuntimeError("could not save " + path)
+    return mi
+
+
 def custom(mat, x, y, code, inputs, out=unreal.CustomMaterialOutputType.CMOT_FLOAT1, desc=""):
     c = MEL.create_material_expression(mat, unreal.MaterialExpressionCustom, x, y)
     c.set_editor_property("code", code)
@@ -254,7 +270,8 @@ def main():
         reach = 62.0  # stage-plan.js, Arena 360 reach
     mpc = unreal.load_asset(MPC_PATH)
     cone = unreal.load_asset("/Game/Porting/Show/SM_S2C_BeamVolume")
-    beam_mat = unreal.load_asset("/Game/Porting/Materials/M_S2C_Beam")
+    base_beam_mat = unreal.load_asset("/Game/Porting/Materials/M_S2C_Beam")
+    beam_mat = beam_material_instance(base_beam_mat, 0.85)
     lens_mat = unreal.load_asset("/Game/Porting/Materials/M_S2C_FixtureLens")
     stick_mat = stick_material(mpc, fan_room)
     billboard = unreal.load_asset("/Engine/BasicShapes/Plane")
@@ -311,7 +328,7 @@ def main():
         if not faces:
             raise RuntimeError("No " + kind + " faces exported")
         comp = add_ism(flash, "Flash_" + kind, cone)
-        comp.set_material(0, beam_mat)
+        comp.set_material(0, base_beam_mat)
         comp.set_num_custom_data_floats(6)
         comp.set_editor_property("cast_shadow", False)
         comp.set_editor_property("component_tags", [unreal.Name(kind)])
@@ -330,12 +347,10 @@ def main():
             xs.append(unreal.Transform(location=loc, rotation=unreal.MathLibrary.make_rot_from_x(fwd),
                                        scale=unreal.Vector(length, radius, radius)))
             flare_xs.append(unreal.Transform(location=ue(*t[:3]) + fwd * 35.0))
-            spot(loc, loc + fwd * 1000.0, candela, math.degrees(half), "Show_%s_%d" % (kind.capitalize(), i),
-                 ["S2C.FlashLight", kind], volumetric=0.35, radius=7000.0, inner=0.35)
         comp.add_instances(xs, False, True)
         for i in range(len(xs)):
             comp.set_custom_data_value(i, 4, aperture, False)
-            comp.set_custom_data_value(i, 5, 0.50, False)
+            comp.set_custom_data_value(i, 5, 0.78, False)
         flare.add_instances(flare_xs, False, True)
         for i in range(len(flare_xs)):
             flare.set_custom_data_value(i, 4, flare_cm, False)
@@ -398,8 +413,11 @@ def main():
     ppv = spawn(unreal.PostProcessVolume, unreal.Vector(0, 4500, 1000), label="Show_PostProcess", tags=["S2C.PPV"])
     ppv.set_editor_property("unbound", True)
     s = ppv.get_editor_property("settings")
-    for k, v in (("override_auto_exposure_min_brightness", True), ("auto_exposure_min_brightness", 1.0),
-                 ("override_auto_exposure_max_brightness", True), ("auto_exposure_max_brightness", 4.0),
+    for k, v in (("override_auto_exposure_method", True),
+                 ("auto_exposure_method", unreal.AutoExposureMethod.AEM_MANUAL),
+                 ("override_auto_exposure_apply_physical_camera_exposure", True),
+                 ("auto_exposure_apply_physical_camera_exposure", False),
+                 ("override_auto_exposure_bias", True), ("auto_exposure_bias", 0.22),
                  ("override_bloom_intensity", True), ("bloom_intensity", 0.38),
                  ("override_bloom_threshold", True), ("bloom_threshold", 1.2)):
         s.set_editor_property(k, v)

@@ -475,7 +475,8 @@ void AS2CShowDirector::HandleSongLoaded(FString Path, double DurationSeconds)
 	PendingLoad.Reset();
 	FS2CTrackMeta Meta;
 	S2C::ReadTrackMeta(Path, Meta);
-	Look = MakeLook(S2C::DisplayTitle(Path, Meta), Meta.Artist);
+	const FString LookArtist = Meta.Artist.IsEmpty() ? TEXT("your file") : Meta.Artist;
+	Look = MakeLook(S2C::DisplayTitle(Path, Meta), LookArtist);
 	CurrentTitle = S2C::DisplayTitle(Path, Meta);
 	CurrentArtist = Meta.Artist;
 	CurrentAlbum = Meta.Album;
@@ -679,11 +680,93 @@ void AS2CShowDirector::BindFlashFaces(FFlashBank& Bank, TSet<const UStaticMeshCo
 
 void AS2CShowDirector::ConfigureRoundCues(FBeamSet& Set)
 {
+	const S2C::FRoom& Room = S2C::FVenueCatalog::Current();
 	const FVector Centre(0, StageZ * 100, 0);
+
+	// KSPO 360 and Arena 360: drive overhead rows directly in world space so each
+	// truss keeps the web's cardinal/long-side aim (crossing beams in front of the
+	// screens) and floor fixtures stay world-aimed, while hiding milky wash cones.
+	if (Room.VenueId == TEXT("gymnastic-arena") || Room.VenueId == TEXT("arena"))
+	{
+		const bool bKspo = Room.VenueId == TEXT("gymnastic-arena");
+		const double DeckZ = bKspo ? 138.0 : 155.0;
+		const double RigZ = bKspo ? 2020.0 : 2480.0;
+		int32 GroupCounts[16]{};
+		for (int32 I = 0; I < Set.Fixtures.Num(); ++I)
+		{
+			FPose& Pose = Set.Fixtures[I];
+			Pose.SectorCue.Reset();
+			Pose.SectorYaw = 0.0;
+			FFixture& S = Pose.Fixture;
+			if (S.Kind == EFixture::Wash) S.BeamGain = 0.f;
+			if (S.bFloor) continue;
+
+			const double Reach = Set.Scale[I].X;
+			S.Stage = FVector(Centre.X, Centre.Y, DeckZ);
+			S.Span = Reach * .48;
+			S.Lift = 1.f;
+			S.bStrobe = (S.Kind == EFixture::Beam || S.Kind == EFixture::Spot);
+
+			double Yaw = 0.0;
+			int32 Group = 0;
+			float Gain = 0.58f;
+			if (bKspo)
+			{
+				if (S.Kind == EFixture::Beam && (S.Mount - Centre).Size2D() < 300.0)
+				{
+					Group = 12;
+					Yaw = 0.0;
+					Gain = 0.50f;
+				}
+				else
+				{
+					const FVector D = S.Mount - Centre;
+					const int32 Side = (FMath::Abs(D.Y) >= FMath::Abs(D.X)) ? (D.Y >= 0 ? 0 : 2) : (D.X >= 0 ? 1 : 3);
+					static constexpr double Yaws[] = { 0.0, HALF_PI, PI, -HALF_PI };
+					Yaw = Yaws[Side];
+					const int32 KindOff = S.Kind == EFixture::Beam ? 0 : S.Kind == EFixture::Spot ? 1 : 2;
+					Group = Side * 3 + KindOff;
+				}
+			}
+			else
+			{
+				if (S.Kind == EFixture::Beam)
+				{
+					const int32 Side = S.Mount.X < Centre.X ? 0 : 1;
+					Yaw = Side == 0 ? -HALF_PI : HALF_PI;
+					Group = Side;
+				}
+				else
+				{
+					const int32 Side = S.Mount.Y < Centre.Y ? 0 : 1;
+					Yaw = Side == 0 ? PI : 0.0;
+					Group = 2 + Side;
+				}
+			}
+			if (S.Kind == EFixture::Wash) Gain = 0.f;
+			S.BeamGain = Gain;
+			S.House = Centre + FVector(FMath::Sin(Yaw) * Reach * 55.0, FMath::Cos(Yaw) * Reach * 55.0, RigZ * .39);
+			S.Group = Group;
+			S.Index = GroupCounts[Group]++;
+		}
+		for (FPose& Pose : Set.Fixtures)
+		{
+			if (!Pose.Fixture.bFloor) Pose.Fixture.Count = GroupCounts[Pose.Fixture.Group];
+		}
+		return;
+	}
+
 	int32 Counts[8]{};
 	for (int32 I = 0; I < Set.Fixtures.Num(); ++I)
 	{
 		FPose& Pose = Set.Fixtures[I];
+		if (Pose.Fixture.bFloor)
+		{
+			Pose.SectorCue.Reset();
+			continue;
+		}
+		Pose.Fixture.Lift = 1.f;
+		Pose.Fixture.BeamGain = Pose.Fixture.Kind == EFixture::Par ? .12f : .58f;
 		FFixture& Cue = Pose.SectorCue.Emplace(Pose.Fixture);
 		FVector Radial = Cue.Mount - Centre;
 		if (Radial.SizeSquared2D() < FMath::Square(100.0)) Radial = Cue.HomeAim;
@@ -697,11 +780,13 @@ void AS2CShowDirector::ConfigureRoundCues(FBeamSet& Set)
 		const double Reach = Set.Scale[I].X;
 		Cue.House = FVector(Cue.Stage.X, Cue.Stage.Y + Reach * 55, Cue.Mount.Z * .39);
 		Cue.Span = Reach * .48;
-		// Give every side its own fixture sequence and effect phase, including floor fixtures.
-		Cue.Group = Sector * 2 + int32(Cue.bFloor);
+		Cue.Group = Sector * 2;
 		Cue.Index = Counts[Cue.Group]++;
 	}
-	for (FPose& Pose : Set.Fixtures) Pose.SectorCue->Count = Counts[Pose.SectorCue->Group];
+	for (FPose& Pose : Set.Fixtures)
+	{
+		if (Pose.SectorCue.IsSet()) Pose.SectorCue->Count = Counts[Pose.SectorCue->Group];
+	}
 }
 
 static void ReadRoundBeamBounds(const FString& MapKey, FBox& Bounds)
