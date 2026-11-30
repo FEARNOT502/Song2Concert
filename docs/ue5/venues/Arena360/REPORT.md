@@ -30,6 +30,16 @@
 - `arena-360` 키와 맵, 판매석 카탈로그, FOH 조준점 및 모니터를 베뉴 프레임워크에 연결한다.
 - 렌즈·요크·헤드와 플래시 발광면을 원형 에셋 이름 대신 태그나 베뉴별 메타데이터로 찾아 360 큐를 구동한다.
 
+## 3단계 보정 (관객 림·워시, 360 빔·밝기)
+
+- **관객 림·워시(`a6f31e45`)**: `/Game/Porting/Show/MPC_S2CShow`의 `CrowdRim`, `CrowdRimColor`, `CrowdWash`, `CrowdAmb`, `CrowdStage`와 `/Game/Porting/Materials/M_S2C_Person`(`CrowdRimWash`)을 통해 플로어 및 1~3층 관객 실루엣에 웹과 동일한 림·워시·블라인더 반응이 적용된다.
+- **아레나 360 빔 교차·밝기(`966e9758`)**:
+  - `S2CShowDirector::HandleSongLoaded`의 `"your file"` 폴백 및 `ConfigureRoundCues`의 월드 공간 상부 조준 유지(`SectorCue.Reset()`), `bFloor` 회전 제외, `bDelay`(`Lift = 1.0f, BeamGain = 0.58f`), `Wash`(`BeamGain = 0.0f`)를 적용해 코러스 52초 좌우 빔 교차를 웹과 맞췄다.
+  - `ue5/scripts/venues/Arena360/create_show.py`에서 전용 `/Game/Porting/Arena360/Materials/MI_S2C_Beam`(`BeamIntensity = 0.85`), `Flash_*` `Softness = 0.78`, `FLASH` 루프 내 물리 `SpotLight` 스폰 제거, `Show_PostProcess` 수동 노출(`auto_exposure_bias = 0.22`)을 적용해 기존 42초 프리코러스 하얀 웨지 과노출을 제거했다.
+- **검증 및 남은 차이**:
+  - Win64 패키지(`20261130-204351-860-30800`) 비교 시트 `.ue5-local/captures/stage3-final/Arena360/pair-full.jpg`에서 42초 스탠드 노출 안정화, 52초 빔 교차 및 관객 림·워시를 확인했다.
+  - 웹 캡처 스크립트가 `20s -> 42s`를 건너뛰어 웹 42초 프레임에서는 `spot` 빔이 회전 중간 각도에 걸리지만 연속 재생되는 UE에서는 하우스 방향으로 펼쳐지며, 웹 `show.js:282`의 `60 / bps` 조건 차이로 42초 무버 점등 상태가 다르다.
+
 ## 재현
 
 1. GENERAL의 `docs/ue5/venues/Arena/export-scene.mjs`로 기준 장면을 내보내고 GENERAL 에셋을 임포트한다.
