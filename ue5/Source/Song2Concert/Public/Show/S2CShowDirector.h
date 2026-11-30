@@ -170,8 +170,10 @@ private:
 	void DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt);
 
 	void FindRig();
-	void FindTheaterRig(bool bConcert);
+	void FindTheaterRig(bool bConcert, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
+	void BindTheaterParts(const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
 	void DriveTheaterRig(float Dt);
+	void DriveTheaterSurfaces();
 	void ConfigureRoundCues(FBeamSet& Set);
 	FBox BeamRoomBounds = FBox(FVector(-110, -35, -1), FVector(110, 198, 63));
 	void BindFixtureParts(FBeamSet& Set, const TMap<FName, UInstancedStaticMeshComponent*>& Meshes);
@@ -260,10 +262,13 @@ private:
 	struct FTheaterFixture
 	{
 		FTransform BeamRest;
+		FVector Direction = FVector::ForwardVector;
 		FLinearColor Colour = FLinearColor::Black;
 		float Level = 0.f;
 	};
 	TObjectPtr<UInstancedStaticMeshComponent> TheaterBeams;
+	TObjectPtr<UMaterialInstanceDynamic> TheaterApron;
+	TArray<FPartBank> TheaterParts;
 	TArray<FTheaterFixture> TheaterFixtures;
 	TArray<FTheaterLight> TheaterLights;
 	double TheaterAimTime = 0.0;

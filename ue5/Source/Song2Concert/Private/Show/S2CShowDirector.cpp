@@ -813,7 +813,7 @@ void AS2CShowDirector::FindRig()
 	}
 	BankTaken.Reset();
 	const S2C::FRoom& Room = S2C::FVenueCatalog::Current();
-	if (Room.VenueId == TEXT("theater")) FindTheaterRig(Room.Mode == TEXT("op"));
+	if (Room.VenueId == TEXT("theater")) FindTheaterRig(Room.Mode == TEXT("op"), FixtureMeshes);
 	const bool bRound = Room.Mode == TEXT("360");
 	if (bRound) ReadRoundBeamBounds(Room.MapKey, BeamRoomBounds);
 	for (FBeamSet& Set : Beams)
