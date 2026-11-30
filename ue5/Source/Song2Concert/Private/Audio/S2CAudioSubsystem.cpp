@@ -115,6 +115,8 @@ bool US2CAudioSubsystem::LoadAndPlay(const FString& Path)
     const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
     const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile());
     UE_LOG(LogTemp, Log, TEXT("S2CAudio: room IR %s"), *IRPath);
+    LoadedIRPath = IRPath;
+    ++ImpulseSerial;
     Async(EAsyncExecution::ThreadPool, [Weak, Request, Absolute, IRPath]()
     {
         FString Error;
@@ -211,14 +213,91 @@ void US2CAudioSubsystem::DisposeSynth()
     Synth = nullptr;
 }
 
+void US2CAudioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+    Super::Initialize(Collection);
+    WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &US2CAudioSubsystem::HandleWorldCleanup);
+}
+
+void US2CAudioSubsystem::HandleWorldCleanup(UWorld* World, bool, bool)
+{
+    if (!IsValid(Synth) || Synth->GetWorld() != World) return;
+    if (Transport.bPlaying)
+    {
+        // keep the place: the song carries on from here when the next map plays it
+        Transport.SongTimeSeconds = GetPlaybackState().SongTimeSeconds;
+        StartFrame = FMath::RoundToInt64(Transport.SongTimeSeconds * S2CAudio::PlaybackRate);
+        Transport.bPlaying = false;
+        UpdateTransport();
+    }
+    DisposeSynth();
+}
+
 void US2CAudioSubsystem::Deinitialize()
 {
+    FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
     ++LoadSerial;
     DisposeSynth();
     Generator.Reset();
     Track.Reset();
     Transport = {};
     Super::Deinitialize();
+}
+
+void US2CAudioSubsystem::UseRoomImpulse()
+{
+    check(IsInGameThread());
+    const FString IRPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile());
+    if (!Track || IRPath == LoadedIRPath) return;
+    UE_LOG(LogTemp, Log, TEXT("S2CAudio: room changed, rebuilding with IR %s"), *IRPath);
+    const uint64 Request = ++ImpulseSerial;
+    const TSharedPtr<const S2CAudio::FTrack> Same = Track;
+    const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
+    Async(EAsyncExecution::ThreadPool, [Weak, Request, Same, IRPath]()
+    {
+        FString Error;
+        TArray<float> IR;
+        const bool bDecoded = S2CAudio::DecodeImpulse(IRPath, IR, Error);
+        AsyncTask(ENamedThreads::GameThread, [Weak, Request, Same, IRPath, bDecoded, IR = MoveTemp(IR), Error = MoveTemp(Error)]() mutable
+        {
+            US2CAudioSubsystem* Self = Weak.Get();
+            if (!Self || Self->ImpulseSerial != Request || Self->Track != Same) return;
+            if (!bDecoded) { UE_LOG(LogTemp, Warning, TEXT("S2CAudio: room IR not read (%s), keeping the last room's"), *Error); return; }
+            // as BeginRenderPreparation: the convolution's UObjects here, its FFT partitions off the game thread
+            auto Reverb = S2CAudio::MakeConvolution(MoveTemp(IR));
+            Async(EAsyncExecution::ThreadPool, [Weak, Request, Same, IRPath, Reverb = MoveTemp(Reverb)]() mutable
+            {
+                S2CAudio::InitConvolution(*Reverb);
+                auto Ready = MakeShared<S2CAudio::FGenerator>(Same.ToSharedRef(), MoveTemp(Reverb));
+                AsyncTask(ENamedThreads::GameThread, [Weak, Request, Same, IRPath, Ready = MoveTemp(Ready)]() mutable
+                {
+                    US2CAudioSubsystem* Self = Weak.Get();
+                    if (Self && Self->ImpulseSerial == Request && Self->Track == Same) Self->SwapGenerator(MoveTemp(Ready), IRPath);
+                });
+            });
+        });
+    });
+}
+
+void US2CAudioSubsystem::SwapGenerator(TSharedPtr<S2CAudio::FGenerator> NewGenerator, const FString& IRPath)
+{
+    // the same song, the same place: only the room's response changes
+    const FS2CPlaybackState State = GetPlaybackState();
+    DisposeSynth();
+    Generator = MoveTemp(NewGenerator);
+    Generator->SetMix(WetPercent, Volume);
+    LoadedIRPath = IRPath;
+    StartFrame = FMath::RoundToInt64(State.SongTimeSeconds * S2CAudio::PlaybackRate);
+    Transport.SongTimeSeconds = LastReportedSeconds = State.SongTimeSeconds;
+    Transport.bPlaying = State.bPlaying;
+    UpdateTransport();
+    UE_LOG(LogTemp, Log, TEXT("S2CAudio: room IR swapped at %.2f s (%s)"), State.SongTimeSeconds, State.bPlaying ? TEXT("playing") : TEXT("paused"));
+    if (State.bPlaying && !EnsureSynth())
+    {
+        Transport.bPlaying = false;
+        UpdateTransport();
+        OnPlaybackError.Broadcast(TEXT("The audio synth could not start."));
+    }
 }
 
 void US2CAudioSubsystem::UpdateTransport()

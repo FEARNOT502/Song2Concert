@@ -171,7 +171,9 @@ void AS2CShowDirector::BeginPlay()
 	FParse::Value(FCommandLine::Get(), TEXT("S2CCapturePrefix="), CapturePrefix);
 	bFanPhones = FParse::Param(FCommandLine::Get(), TEXT("S2CFanPhones"));
 	// -S2CPlay=<file>: load and play that file through the audio player on the first frame (tests without the dialog)
-	FParse::Value(FCommandLine::Get(), TEXT("S2CPlay="), AutoPlayPath);
+	// (once per run: a later map, after the venue picker or -S2CTravelAt, carries the song on instead of starting it again)
+	static bool bAutoPlayed = false;
+	if (!bAutoPlayed && FParse::Value(FCommandLine::Get(), TEXT("S2CPlay="), AutoPlayPath)) bAutoPlayed = true;
 	FParse::Value(FCommandLine::Get(), TEXT("S2CScreenDump="), ScreenDumpDirectory);
 	Look = MakeLook(TEXT(""), TEXT(""));
 	FindRig();
@@ -244,10 +246,11 @@ void AS2CShowDirector::PlaceStart()
 	}
 	if (!bPlaced) bPlaced = MoveToSeat(Venues.DefaultBlock, Venues.DefaultRow, Venues.DefaultNum);   // "FOH" goes to MoveToFoh
 	if (!bPlaced) UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: no start place (seat '%s'), the map's camera stays"), *SeatArg);
-	// the song the picker paused to change the map carries on from where it was
-	if (GetWorld()->URL.HasOption(TEXT("S2CResume")))
+	// the song the picker paused to change the map carries on from where it was, then in this room's response
+	if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem()))
 	{
-		if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem())) Audio->Play();
+		if (GetWorld()->URL.HasOption(TEXT("S2CResume"))) Audio->Play();
+		Audio->UseRoomImpulse();
 	}
 }
 
@@ -895,6 +898,21 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 		}, [](UFunction*, uint8*) {});
 		UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: -S2CPlay %s (%s)"), *Path, bCalled ? TEXT("sent") : TEXT("no audio player"));
 		if (bCalled) PendingLoad = Path;
+	}
+	// -S2CTravelAt=<song seconds>:<Map>: change the map mid-song the venue picker's way (pause, open, resume) - tests
+	{
+		static FString TravelArg = [] { FString A; FParse::Value(FCommandLine::Get(), TEXT("S2CTravelAt="), A); return A; }();
+		FString At, Map;
+		if (!TravelArg.IsEmpty() && TravelArg.Split(TEXT(":"), &At, &Map) && Map != S2C::FVenueCatalog::Current().Map && Playback.bPlaying
+			&& Playback.SongTimeSeconds >= FCString::Atod(*At))
+		{
+			TravelArg.Reset();
+			if (US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem())) Audio->Pause();
+			UE_LOG(LogSong2Concert, Log, TEXT("ShowDirector: -S2CTravelAt %s at %.2f s"), *Map, Playback.SongTimeSeconds);
+			if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+				UGameplayStatics::OpenLevel(PC, FName(*(TEXT("/Game/Maps/") + Map)), true, TEXT("S2CSeat=FOH?S2CResume"));
+			return;
+		}
 	}
 	HandleKeys();
 	// a load the library asked for (a track picked, the next one in the queue)

@@ -16,6 +16,7 @@ class SONG2CONCERT_API US2CAudioSubsystem : public UGameInstanceSubsystem
 {
     GENERATED_BODY()
 public:
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
 
     UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio")
@@ -36,6 +37,10 @@ public:
     UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio")
     bool GetAnalysisPcm(TArray<float>& OutMono, int32& OutSampleRate) const;
 
+    /** The room changed (a new venue map): rebuild the song's renderer with that room's impulse response and carry on
+     *  from the same place (the same steps as a song load, on the same track; no-op if the room's IR is already in use). */
+    void UseRoomImpulse();
+
     UPROPERTY(BlueprintAssignable, Category="Song2Concert|Audio") FS2CSongLoaded OnSongLoaded;
     UPROPERTY(BlueprintAssignable, Category="Song2Concert|Audio") FS2CPlaybackError OnPlaybackError;
 
@@ -48,6 +53,11 @@ private:
         TSharedPtr<const S2CAudio::FTrack> NewTrack, TArray<float>&& IR);
     void FinishLoad(const FString& Path, TSharedPtr<const S2CAudio::FTrack> NewTrack,
         TSharedPtr<S2CAudio::FGenerator> NewGenerator);
+    void SwapGenerator(TSharedPtr<S2CAudio::FGenerator> NewGenerator, const FString& IRPath);
+    /** A map going away (the venue picker changed it): the synth is that world's component, let it go while the
+     *  world is still whole (the song and its renderer stay; the next map starts a new synth). */
+    void HandleWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
+    FDelegateHandle WorldCleanupHandle;
     void DisposeSynth();
     bool EnsureSynth();
     void UpdateTransport();
@@ -62,6 +72,8 @@ private:
 
     FS2CPlaybackState Transport;
     uint64 LoadSerial = 0;
+    uint64 ImpulseSerial = 0;   // a room change's IR rebuild; a song load or a newer room change drops an older one
+    FString LoadedIRPath;       // the impulse response the current renderer was built with
     uint64 TransportSerial = 0;
     int64 StartFrame = 0;
     float WetPercent = 62.f;
