@@ -16,9 +16,15 @@ Run headless:
 import json
 import math
 import os
+import sys
 import time
 
 import unreal
+
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+from update_person_material import build_person_material, ensure_crowd_mpc
 
 REPO = os.path.abspath(os.path.join(unreal.Paths.project_dir(), ".."))
 SRC = os.path.join(REPO, ".ue5-local", "export", "crowd")
@@ -57,53 +63,6 @@ def import_people():
     return meshes
 
 
-def build_person_material():
-    if LIB.does_asset_exist(MASTER):
-        mat = unreal.load_asset(MASTER)
-        MEL.delete_all_material_expressions(mat)
-    else:
-        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset("M_S2C_Person", "/Game/Porting/Materials",
-                                                                     unreal.Material, unreal.MaterialFactoryNew())
-    mat.set_editor_property("used_with_instanced_static_meshes", True)
-    mat.set_editor_property("used_with_nanite", True)
-
-    def e(cls, x, y, **props):
-        ex = MEL.create_material_expression(mat, cls, x, y)
-        for k, v in props.items():
-            ex.set_editor_property(k, v)
-        return ex
-
-    tc = e(unreal.MaterialExpressionTextureCoordinate, -900, 0)
-    part = e(unreal.MaterialExpressionComponentMask, -750, 0, r=True, g=False, b=False, a=False)
-    MEL.connect_material_expressions(tc, "", part, "")
-    top = e(unreal.MaterialExpressionPerInstanceCustomData3Vector, -900, 150, data_index=0)
-    skin = e(unreal.MaterialExpressionPerInstanceCustomData, -900, 300, data_index=3)
-    hair = e(unreal.MaterialExpressionPerInstanceCustomData3Vector, -900, 450, data_index=4)
-    custom = e(unreal.MaterialExpressionCustom, -450, 150,
-               output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3, description="PersonColour",
-               code=("// people.js personMaterial: 0 top, 1 skin, 2 hair, 3 pants, 4 shoes\n"
-                     "float3 a = float3(0.72, 0.42, 0.28), b = float3(0.5, 0.24, 0.12), c = float3(0.14, 0.06, 0.03);\n"
-                     "float3 skinC = Skin < 0.5 ? lerp(a, b, Skin * 2.0) : lerp(b, c, Skin * 2.0 - 1.0);\n"
-                     "float3 pants = Top * 0.35 + float3(0.02, 0.02, 0.025);\n"
-                     "return Part < 0.5 ? Top : Part < 1.5 ? skinC : Part < 2.5 ? Hair : Part < 3.5 ? pants : float3(0.02, 0.02, 0.02);"))
-    inputs = []
-    for name in ("Part", "Top", "Skin", "Hair"):
-        ci = unreal.CustomInput()
-        ci.set_editor_property("input_name", name)
-        inputs.append(ci)
-    custom.set_editor_property("inputs", inputs)
-    MEL.connect_material_expressions(part, "", custom, "Part")
-    MEL.connect_material_expressions(top, "", custom, "Top")
-    MEL.connect_material_expressions(skin, "", custom, "Skin")
-    MEL.connect_material_expressions(hair, "", custom, "Hair")
-    MEL.connect_material_property(custom, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    rough = e(unreal.MaterialExpressionScalarParameter, -450, 400, parameter_name="Roughness", default_value=0.85)
-    MEL.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
-    MEL.recompile_material(mat)
-    LIB.save_loaded_asset(mat)
-    return mat
-
-
 def add_hism(actor, name, mesh):
     subs = unreal.get_engine_subsystem(unreal.SubobjectDataSubsystem)
     root = subs.k2_gather_subobject_data_for_instance(actor)[0]
@@ -124,7 +83,7 @@ def main():
     crowd = json.load(open(os.path.join(SRC, "crowd.json"), encoding="utf-8"))
     cam = json.load(open(SEATS_JSON, encoding="utf-8"))["camera"]["eye"]
     meshes = import_people()
-    mat = build_person_material()
+    mat = build_person_material(ensure_crowd_mpc())
     for m in meshes.values():
         m.set_material(0, mat)
         ns = m.get_editor_property("nanite_settings")

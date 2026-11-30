@@ -995,6 +995,7 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 	}
 	ApplyParameters();
 	DriveBeams(Dt);
+	ApplyCrowdParameters();
 	DriveLights();
 	CapturePreview();
 	// -S2CShotAt=<song seconds>[,...] with -S2CShotDir=<dir>: a screenshot of the game view at those song times
@@ -1364,6 +1365,59 @@ void AS2CShowDirector::ApplyParameters()
 	V(TEXT("PalA"), Palette[0]); V(TEXT("PalB"), Palette[1]); V(TEXT("PalC"), Palette[2]); V(TEXT("PalD"), Palette[3]);
 }
 
+void AS2CShowDirector::ApplyCrowdParameters()
+{
+	if (!ShowParameters) return;
+	const float Show = 1.f - House;
+	const S2C::FRoom& Room = S2C::FVenueCatalog::Current();
+	FLinearColor RimColor = FLinearColor::Black;
+	FLinearColor Wash = FLinearColor::Black;
+	FLinearColor Amb = FLinearColor::Black;
+	FLinearColor StagePos = FLinearColor(0.f, StageZ * 100.f, 1300.f, 1.f);
+
+	if (Room.VenueId == TEXT("club"))
+	{
+		const int32 BeatMod = ((FMath::FloorToInt(Music.Phase) % 4) + 4) % 4;
+		const float ClubHit = (Music.Section == ES2CLightSection::Chorus && Music.Kick > 0.7f && BeatMod == 0) ? Music.Kick : 0.f;
+		RimColor = FMath::Lerp(Palette[0], FLinearColor::White, 0.25f) * ((0.10f + 0.12f * Music.Kick + ClubHit * 0.5f) * Show + 0.01f);
+		Wash = Palette[1] * (0.015f * Show + 0.08f * House);
+		Amb = FLinearColor(0.004f, 0.004f, 0.005f, 1.f) * (1.f + House * 5.f);
+		StagePos = FLinearColor(0.f, 100.f, 220.f, 1.f);
+	}
+	else if (Room.VenueId == TEXT("theater"))
+	{
+		const float Live = (Room.Mode == TEXT("op")) ? Show : 0.f;
+		const float E = FMath::Clamp(Music.Energy, 0.f, 1.f);
+		const FLinearColor Tung = S2C::Kelvin(3200.f);
+		RimColor = FMath::Lerp(Tung, Palette[0], 0.35f) * (0.02f * Show + 0.01f + 0.04f * E * Live);
+		Wash = FMath::Lerp(Tung, Palette[1], 0.6f * Live) * (0.02f * Show + 0.04f * E * Live);
+		Amb = FLinearColor(0.008f, 0.006f, 0.005f, 1.f) * (1.f + House * 6.f);
+		StagePos = FLinearColor(0.f, 0.f, 500.f, 1.f);
+	}
+	else
+	{
+		const bool bRound = Room.Mode == TEXT("360");
+		const float MaxA = FMath::Max3(Palette[0].R, Palette[0].G, Palette[0].B);
+		const FLinearColor RingA = MaxA > 1e-4f ? (Palette[0] / MaxA) : FLinearColor::White;
+		RimColor = RingA * ((0.15f + 0.24f * Music.Kick) * Show);
+		Wash = Palette[1] * (0.019f * Show + 0.24f * House)
+			+ S2C::Kelvin(2900.f) * (BlinderAvg * 0.45f)
+			+ S2C::Kelvin(7500.f) * (StrobeAvg * 0.22f);
+		Amb = FLinearColor(0.005f, 0.005f, 0.009f, 1.f) * (1.f + House * 10.f);
+		StagePos = FLinearColor(0.f, StageZ * 100.f, bRound ? 1000.f : 1300.f, 1.f);
+	}
+
+	RimColor.A = 1.f;
+	Wash.A = 1.f;
+	Amb.A = 1.f;
+	StagePos.A = 1.f;
+	UKismetMaterialLibrary::SetScalarParameterValue(this, ShowParameters, FName(TEXT("CrowdRim")), 1.0f);
+	UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(TEXT("CrowdRimColor")), RimColor);
+	UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(TEXT("CrowdWash")), Wash);
+	UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(TEXT("CrowdAmb")), Amb);
+	UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(TEXT("CrowdStage")), StagePos);
+}
+
 void AS2CShowDirector::DriveBeams(float Dt)
 {
 	S2C::WebRig::FFrame Frame;
@@ -1456,6 +1510,8 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 	// its own decay; the face glows with it (toneMapped: false in the web), its wide beam and its light follow
 	static const FLinearColor Warm = S2C::Kelvin(2900.f), Cold = S2C::Kelvin(7500.f);
 	const float Show = Frame.Show;
+	float BlinderSum = 0.f, StrobeSum = 0.f;
+	int32 BlinderCount = 0, StrobeCount = 0;
 	for (FFlashBank& Bank : Flashes)
 	{
 		const float Fade = FMath::Exp(-Dt * (Bank.bBlinder ? 5.f : 30.f));
@@ -1465,6 +1521,8 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 		{
 			float& L = Bank.Level[I];
 			L = FMath::Max(S2C::WebRig::FlashTarget(Bank.bBlinder, I, Frame), L * Fade) * Show;
+			if (Bank.bBlinder) { BlinderSum += L; ++BlinderCount; }
+			else { StrobeSum += L; ++StrobeCount; }
 			if (Bank.Beam)
 			{
 				const float Level = L * (Bank.bBlinder ? 0.65f : 0.85f);
@@ -1500,6 +1558,8 @@ void AS2CShowDirector::DriveFlashes(const S2C::WebRig::FFrame& Frame, float Dt)
 		}
 		if (Bank.Flare) Bank.Flare->MarkRenderInstancesDirty();
 	}
+	BlinderAvg = BlinderCount > 0 ? BlinderSum / float(BlinderCount) : 0.f;
+	StrobeAvg = StrobeCount > 0 ? StrobeSum / float(StrobeCount) : 0.f;
 }
 
 void AS2CShowDirector::DriveLights()
