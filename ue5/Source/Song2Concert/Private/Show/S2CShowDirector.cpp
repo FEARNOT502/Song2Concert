@@ -19,6 +19,8 @@
 #include "UnrealClient.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
@@ -231,6 +233,16 @@ void AS2CShowDirector::BeginPlay()
 
 void AS2CShowDirector::PlaceStart()
 {
+	// the game's default pawn (a sphere) stands at the map's PlayerStart, 30 m in front of the FOH camera: the listener
+	// is the camera, so it goes (KSPO 360 looked straight at it), and out of the walk's traces
+	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		if (APawn* Pawn = PC->GetPawn())
+		{
+			Pawn->SetActorHiddenInGame(true);
+			Pawn->SetActorEnableCollision(false);
+		}
+	}
 	// the seat: the picker's ?S2CSeat=<block>-<row>-<num> (or FOH), else -S2CSeat= on the command line, else the room's
 	FString SeatArg;
 	if (const TCHAR* Option = GetWorld()->URL.GetOption(TEXT("S2CSeat="), nullptr)) SeatArg = Option;
