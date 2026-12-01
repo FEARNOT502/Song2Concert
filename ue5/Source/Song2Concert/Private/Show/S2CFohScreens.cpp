@@ -182,6 +182,9 @@ namespace
 			Canvas->Canvas->PopTransform();
 		}
 		UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(Owner, Ctx);
+		// the target's mips (bAutoGenerateMips, as S2C::DrawScreen): the canvas draws mip 0 alone, and the monitor
+		// seen from the desk samples the smaller ones, which stayed black (the user saw the screens go dark)
+		RT->UpdateResourceImmediate(false);
 	}
 
 	// an in-place radix-2 FFT (the analyser's 1024 points)

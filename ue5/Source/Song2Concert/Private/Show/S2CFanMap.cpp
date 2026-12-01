@@ -173,6 +173,9 @@ void S2C::FFanMap::Present()
 		(void)ToPixel;
 	}
 	UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(World, Ctx);
+	// the target's mips (bAutoGenerateMips, as S2C::DrawScreen): the canvas draws mip 0 alone, and the monitor seen
+	// from the desk samples the smaller ones, which stayed black
+	RT->UpdateResourceImmediate(false);
 }
 
 void S2C::FFanMap::Update(double Time, const FVector& Camera)
