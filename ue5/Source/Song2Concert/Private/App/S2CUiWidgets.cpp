@@ -220,6 +220,15 @@ int32 SS2CMark::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&
 		Lines(Out, Layer, G, { FVector2f(1.5f, 4.f) * S, FVector2f(6.f, 8.5f) * S, FVector2f(10.5f, 4.f) * S }, Color.Get(), 1.6f * S);
 		return Layer;
 	}
+	if (Kind == EKind::Close)
+	{
+		// an X drawn on the box's centre (the ✕ glyph sat off the circle's centre, on the font's baseline)
+		const float S = Size / 12.f;
+		const FLinearColor C = Color.Get();
+		Lines(Out, Layer, G, { FVector2f(3.5f, 3.5f) * S, FVector2f(8.5f, 8.5f) * S }, C, 1.3f * S);
+		Lines(Out, Layer, G, { FVector2f(8.5f, 3.5f) * S, FVector2f(3.5f, 8.5f) * S }, C, 1.3f * S);
+		return Layer;
+	}
 	if (Kind == EKind::Help)
 	{
 		// M3.9 4.1 a2.1 2.1 0 1 1 3.2 1.8 c-.7.4 -1.1.8 -1.1 1.6 v.3, and a dot at (6, 10)

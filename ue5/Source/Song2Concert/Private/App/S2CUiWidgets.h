@@ -48,7 +48,7 @@ private:
 class SS2CMark : public SLeafWidget
 {
 public:
-	enum class EKind : uint8 { Brand, Effects, Help, Chevron, Spinner };
+	enum class EKind : uint8 { Brand, Effects, Help, Chevron, Spinner, Close };
 	SLATE_BEGIN_ARGS(SS2CMark) : _Kind(EKind::Brand), _Size(22.f), _On(true), _Color(FLinearColor::White) {}
 		SLATE_ARGUMENT(EKind, Kind)
 		SLATE_ARGUMENT(float, Size)

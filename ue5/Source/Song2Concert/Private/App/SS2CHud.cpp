@@ -381,7 +381,7 @@ private:
 									{
 										return SNew(SBorder).Padding(0).HAlign(HAlign_Center).VAlign(VAlign_Center)
 											.BorderImage_Lambda([H] { return Outline(TwBorder, H.Get() ? Srgb(0xff4a3d) : FLinearColor::Transparent, 12); })
-											[ Line(T(TEXT("✕")), Mono(12, 0), Pick(H, FLinearColor::White, S2CUi::N300()), 1.f) ];
+											[ SNew(SS2CMark).Kind(SS2CMark::EKind::Close).Size(12).Color_Lambda([H] { return H.Get() ? FLinearColor::White : S2CUi::N300(); }) ];
 									})
 								]
 							]
