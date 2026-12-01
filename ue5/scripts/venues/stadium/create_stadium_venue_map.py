@@ -10,6 +10,7 @@ Assets:
 import json
 import math
 import os
+import runpy
 import time
 
 import unreal
@@ -172,6 +173,9 @@ def main():
     cc.set_editor_property("constrain_aspect_ratio", True)
     camera.set_editor_property("auto_activate_for_player", unreal.AutoReceiveInput.PLAYER0)
     spawn(unreal.PlayerStart, eye + unreal.Vector(0, 3000, 0), folder="Views")
+
+    span_script = os.path.join(os.path.dirname(__file__), "fix_span_collision.py")
+    runpy.run_path(span_script)["configure_span_collision"]()
 
     if not levels.save_current_level():
         raise RuntimeError("save_current_level failed")
