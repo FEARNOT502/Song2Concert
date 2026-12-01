@@ -98,3 +98,26 @@
 
 - C++ 수정 금지 규칙에 따라 `AS2CShowDirector`의 Stadium 헤드(`I_Mesh_225..228`) 개별 틸트·팬 애니메이션 바인딩, Stadium IR 잔향 적용, `house` 연동 아치 디밍, 베뉴 전환 UI 연동은 직접 구현하지 못하고 Claude Code 요청 항목으로 기록함.
 - Stadium 360 모드(`/Game/Maps/Stadium360`)는 다음 단계에서 이어서 진행 예정.
+
+## 6. GENERAL 돌출무대 다리 아래 걷기 (2026-12-01)
+
+### 재현과 원인
+
+- 보행 탐침의 UE 좌표를 맵과 대조했다. 프레임 인스턴스는 X ±2,400cm, Y 4,800cm에 놓여 있고, 탐침 6개는 Y 4,700·4,800·4,900cm에서 두 다리를 가로지른다. 원본 탐침 좌표를 그대로 사용했다.
+- 수정 전 패키지 `20261130-222724-292-9660`에서는 6개 모두 바닥 높이 2cm에서 5.50m를 걸은 뒤 `I_bridge_frame_2`에 막혔다. 에디터에서 높이 173cm의 복합 Visibility 트레이스가 X 2,084cm 부근에서 `Stadium_Instanced`(`StaticMeshActor_610`)의 HISM 컴포넌트 `I_bridge_frame_2`와 같은 이름의 메시 에셋에 닿는 것을 확인했다.
+- 프레임 4개 컴포넌트는 `BlockAllDynamic`으로 Visibility를 막고 있었다. 메시 설정은 `CTF_USE_DEFAULT`, 단순 볼록 충돌 1개, Nanite 폴백 `Auto`였다. 단순 트레이스의 첫 충돌은 `I_bridge_frame_1`이었고, 걷기가 사용한 복합 트레이스의 첫 충돌은 `I_bridge_frame_2`였다.
+
+### 수정
+
+- `Stadium.umap`에서 장식 프레임 `I_bridge_frame_1..4`의 충돌 프로필을 `NoCollision`으로 바꿨다. 웹의 `walk.js`도 이 인스턴스 메시를 걷기 충돌에서 제외한다.
+- `concert-equipment.js`에 맞춰 다리마다 Visibility만 막는 난간 박스 2개를 뒀다. 박스 4개의 크기는 UE X/Y/Z 기준 7×380×90cm다. 에디터에서 높이 157·173cm의 횡단 트레이스는 통과했고, 291cm 트레이스는 난간에 닿았다.
+- `ue5/scripts/venues/stadium/fix_span_collision.py`로 기존 맵에 적용했고, `create_stadium_venue_map.py`에서도 맵 저장 전에 같은 함수를 호출한다. 데크와 경사로는 웹에서처럼 각각의 구조 메시가 지탱한다. `Stadium360` 맵에는 같은 다리 프레임이 없다.
+
+### 검증
+
+- Win64 Development 패키지 `20261201-200448-059-30340`을 만들었다. UAT 종료 코드는 0이다.
+- 패키지의 실제 게임 실행 파일에서 다리 아래 원본 탐침 6개가 모두 통과했다. 탐침 코드가 입력 길이 12m에 6m를 더 검사하므로 로그에 각각 `through after 18.00 m`로 찍혔다. 바닥 높이는 전 구간 2cm였다. NullRHI와 D3D12에서 같은 결과를 얻었다. 로그는 `.ue5-local/stadium-span-after.log`와 `.ue5-local/stadium-span-capture.log`다.
+- 다리 위 종방향 탐침 2개도 각각 18m를 통과했다. 경사로를 따라 바닥 높이가 185→245→185cm로 바뀌었다. 피치에서 경사로 옆면으로 들어가는 탐침 2개는 각각 5.25m 지점에서 막혔다. 네 결과 모두 수정 전 패키지와 같았다.
+- 에디터에서 `Automation RunTests Song2Concert` 8/8 통과, 종료 코드 0. 패키지에서도 게임 컨텍스트 테스트 3/3이 통과했다. 로그는 `.ue5-local/stadium-span-editor-automation.log`와 `.ue5-local/stadium-span-automation.log`다.
+- 다리 아래에서 무대 방향으로 1600×900 캡처를 두 장 찍었다. UE (2140, 4788, 173)cm의 다리 내부는 `.ue5-local/stadium-span-capture/ue-002.50-verse.png`, UE (2080, 4788, 173)cm의 다리 아래 가장자리는 `.ue5-local/stadium-span-capture-stage/ue-002.51-verse.png`다. 캡처용 위치는 패키지의 좌석 JSON에 일시적으로 추가했고, 촬영 뒤 원본과 SHA-256이 일치하는지 확인했다.
+- 패키징 중 기존 공용 `M_S2C_LedStrip` 셰이더 컴파일 경고가 나왔다. 에디터 시작 로그에는 기존 통합 실행과 같은 `Condition failed` 메시지 15건이 있었고, 위 Song2Concert 테스트 결과는 모두 Success였다.
