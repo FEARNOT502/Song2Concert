@@ -230,6 +230,9 @@ void AS2CShowDirector::BeginPlay()
 			for (const S2C::FVenueInfo& V : S2C::FVenueCatalog::Get().Venues)
 				if (V.Id == S2C::FVenueCatalog::Current().VenueId) Audio->SetWetPercent(V.Wet);
 		}
+		// -S2CVolume=<0..1>: the output level (graphics tests run silent: -S2CVolume=0; the song and the show run on)
+		float Level = -1.f;
+		if (FParse::Value(FCommandLine::Get(), TEXT("S2CVolume="), Level) && Level >= 0.f) Audio->SetVolume(Level);
 		FParse::Value(FCommandLine::Get(), TEXT("S2COutputLatencyMs="), OutputLatencyMs);
 		Audio->OutputLatencyOffsetSec = FMath::Clamp(OutputLatencyMs, 0.f, 250.f) / 1000.0;
 	}
@@ -269,14 +272,17 @@ void AS2CShowDirector::PlaceStart()
 	if (!bPlaced) bPlaced = MoveToSeat(Venues.DefaultBlock, Venues.DefaultRow, Venues.DefaultNum);   // "FOH" goes to MoveToFoh
 	if (!bPlaced) UE_LOG(LogSong2Concert, Warning, TEXT("ShowDirector: no start place (seat '%s'), the map's camera stays"), *SeatArg);
 	// -S2CPitch=<degrees>: look down (or up) from the start place, as a hand on the mouse would (tests: the FOH desk)
-	float Pitch = 0.f;
-	if (FParse::Value(FCommandLine::Get(), TEXT("S2CPitch="), Pitch))
+	// -S2CYaw=<degrees>: and turn that far round from it (tests: a stand off to the side)
+	float Pitch = 0.f, Yaw = 0.f;
+	const bool bPitch = FParse::Value(FCommandLine::Get(), TEXT("S2CPitch="), Pitch);
+	if (FParse::Value(FCommandLine::Get(), TEXT("S2CYaw="), Yaw) || bPitch)
 	{
 		if (APlayerController* PC = GetWorld()->GetFirstPlayerController(); PC && PC->GetViewTarget())
 		{
 			AActor* Camera = PC->GetViewTarget();
 			FRotator R = Camera->GetActorRotation();
-			R.Pitch = Pitch;
+			if (bPitch) R.Pitch = Pitch;
+			R.Yaw += Yaw;
 			Camera->SetActorRotation(R);
 			Walk.Home(Camera->GetActorLocation(), Camera->GetActorLocation() + R.Vector() * 1000.0, Walk.IsSitting() ? 120.f : 171.f);
 		}

@@ -101,7 +101,8 @@ def main():
     beam_mat = unreal.load_asset(MAT_DIR + "/M_S2C_Beam")
     lens_mat = unreal.load_asset(MAT_DIR + "/M_S2C_FixtureLens")
     flare_mat = unreal.load_asset(MAT_DIR + "/M_S2C_FlashFlare")
-    stick_mat = unreal.load_asset(MAT_DIR + "/M_S2C_Stick")
+    # its own, as a room round a centre stage (fix_stadium360_sticks.py builds it)
+    stick_mat = unreal.load_asset("/Game/Porting/Stadium360/Materials/M_S2C_Stick")
     billboard = unreal.load_asset("/Engine/BasicShapes/Plane")
     for n, obj in (("MPC", mpc), ("Cone", cone), ("Beam", beam_mat), ("Lens", lens_mat), ("Flare", flare_mat), ("Stick", stick_mat)):
         if not obj:

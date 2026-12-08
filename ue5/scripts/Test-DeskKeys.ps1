@@ -9,7 +9,9 @@ param(
         'key:31', 'wait:900', 'shot:01-intro', 'key:C0', 'wait:900', 'shot:02-auto'),
     [string[]] $ExtraArgs = @(),
     # start without -S2CPlay (the library or the keys load the music)
-    [switch] $NoPlay
+    [switch] $NoPlay,
+    # play out loud (tests run silent by default: -S2CVolume=0, the song and the show run on)
+    [switch] $Sound
 )
 # Plays a test WAV in the packaged app and sends real keyboard and mouse input to its window,
 # capturing the client area between steps. 0x31 is the 1 key; 0xC0 (VK_OEM_3) is the backtick key.
@@ -54,6 +56,7 @@ public static class S2CInput {
 $launchArgs = @('-windowed', '-ResX=1920', '-ResY=1080', '-ExecCmds="r.SetRes 1920x1080w"', '-nosplash', '-ForceRes', '-WinX=40', '-WinY=40',
     "-UserDir=$profileDir", "-abslog=$(Join-Path $outDir 'game.log')") + $ExtraArgs
 if (-not $NoPlay) { $launchArgs += "-S2CPlay=$wavPath" }
+if (-not $Sound) { $launchArgs += '-S2CVolume=0' }
 Write-Host "Launching $Executable $($launchArgs -join ' ')"
 $proc = Start-Process -FilePath $Executable -ArgumentList $launchArgs -PassThru
 Start-Sleep -Seconds $WarmupSeconds
