@@ -1041,7 +1041,13 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 		if (Library->GetLoadSerial() != SeenLoadSerial)
 		{
 			SeenLoadSerial = Library->GetLoadSerial();
-			PendingLoad = Library->GetPlayingPath();
+			// a song readied while the last one played starts inside the library's call (OnSongLoaded already came):
+			// it is not loading, or the spinners would wait for a load that has finished
+			const FString Path = Library->GetPlayingPath();
+			const US2CAudioSubsystem* Audio = Cast<US2CAudioSubsystem>(AudioSubsystem());
+			const bool bLoaded = Audio && FPaths::ConvertRelativePathToFull(Audio->GetPlaybackState().FilePath)
+				.Equals(FPaths::ConvertRelativePathToFull(Path), ESearchCase::IgnoreCase);
+			if (!bLoaded) PendingLoad = Path;
 		}
 	}
 	// walking and looking (walk.js): not while a picker is open
@@ -1551,7 +1557,9 @@ void AS2CShowDirector::ApplyCrowdParameters()
 	Wash.A = 1.f;
 	Amb.A = 1.f;
 	StagePos.A = 1.f;
-	UKismetMaterialLibrary::SetScalarParameterValue(this, ShowParameters, FName(TEXT("CrowdRim")), 1.0f);
+	// the silhouettes' edge light from the stage, under the web's 1: the user found it far stronger than a real crowd
+	// catches it (2026-12-08)
+	UKismetMaterialLibrary::SetScalarParameterValue(this, ShowParameters, FName(TEXT("CrowdRim")), 0.25f);
 	UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(TEXT("CrowdRimColor")), RimColor);
 	UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(TEXT("CrowdWash")), Wash);
 	UKismetMaterialLibrary::SetVectorParameterValue(this, ShowParameters, FName(TEXT("CrowdAmb")), Amb);

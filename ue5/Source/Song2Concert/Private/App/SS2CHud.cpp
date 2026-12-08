@@ -116,6 +116,26 @@ namespace
 		}
 	};
 
+	/**
+	 * A queue row that drags and clicks without being selected. STableRow only starts drag detection (and takes the
+	 * mouse, which its click needs) when the list has a selection mode; the queues have none (no selected look), so
+	 * dragging to reorder and clicking a row to jump to it did nothing.
+	 */
+	class SS2CQueueRow : public STableRow<TSharedPtr<int32>>
+	{
+	public:
+		virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
+		{
+			FReply Reply = STableRow::OnMouseButtonDown(MyGeometry, MouseEvent);
+			if (!Reply.IsEventHandled() && MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
+			{
+				bDragWasDetected = false;
+				return FReply::Handled().DetectDrag(SharedThis(this), EKeys::LeftMouseButton).CaptureMouse(SharedThis(this));
+			}
+			return Reply;
+		}
+	};
+
 	FString Clock(double S)
 	{
 		const int32 Sec = FMath::Max(0, FMath::FloorToInt(S));
@@ -379,9 +399,9 @@ private:
 										UKismetSystemLibrary::QuitGame(Director.IsValid() ? Director.Get() : nullptr, PC, EQuitPreference::Quit, false);
 									}, [](TAttribute<bool> H) -> TSharedRef<SWidget>
 									{
-										return SNew(SBorder).Padding(0).HAlign(HAlign_Center).VAlign(VAlign_Center)
+										return SNew(SBorder).Padding(0).HAlign(HAlign_Fill).VAlign(VAlign_Fill)
 											.BorderImage_Lambda([H] { return Outline(TwBorder, H.Get() ? Srgb(0xff4a3d) : FLinearColor::Transparent, 12); })
-											[ SNew(SS2CMark).Kind(SS2CMark::EKind::Close).Size(12).Color_Lambda([H] { return H.Get() ? FLinearColor::White : S2CUi::N300(); }) ];
+											[ SNew(SS2CMark).Kind(SS2CMark::EKind::Close).Size(24).Color_Lambda([H] { return H.Get() ? FLinearColor::White : S2CUi::N300(); }) ];
 									})
 								]
 							]
@@ -592,6 +612,46 @@ private:
 								]
 								+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 								[ SNew(SBox).WidthOverride(32).HAlign(HAlign_Right)[ Line(MakeAttributeLambda([this] { return FText::AsNumber(FMath::RoundToInt(Volume * 100)); }), Bar, S2CUi::N500(), 1.5f, ETextJustify::Right) ] ], 160)
+						]
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(32, 0, 0, 0)
+						[
+							// BottomTransport.jsx EXPORT FLAC: with no song it opens the file picker (App.jsx handleExport); while it
+							// renders the button fills with its own progress (bg-accent/25) and reads RENDERING… n%
+							Hoverable(Bare(), FMargin(0), [this]
+							{
+								US2CAudioSubsystem* A = Audio();
+								if (!A || A->IsExporting()) return;
+								if (!A->HasSong()) { if (Open != EHudPanel::Library) Toggle(EHudPanel::Library); return; }
+								A->ExportFlac();
+							}, [this](TAttribute<bool> H) -> TSharedRef<SWidget>
+							{
+								auto Busy = [this] { const US2CAudioSubsystem* A = Audio(); return A && A->IsExporting(); };
+								auto Done = [this] { const US2CAudioSubsystem* A = Audio(); return A ? A->GetExportProgress() : 0.f; };
+								auto Lit = [H, Busy] { return H.Get() && !Busy(); };
+								return SNew(SBox).MinDesiredWidth(148)
+								[
+									SNew(SBorder).Padding(0)
+									.BorderImage_Lambda([this, Lit] { return Outline(Accent, Lit() ? Accent : FLinearColor::Transparent, 4); })
+									[
+										SNew(SOverlay)
+										+ SOverlay::Slot()
+										[
+											SNew(SHorizontalBox).Visibility_Lambda([Busy] { return Busy() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+											+ SHorizontalBox::Slot().FillWidth(MakeAttributeLambda([Done] { return FMath::Clamp(Done(), 0.f, 1.f); }))
+											[ SNew(SBorder).Padding(0).BorderImage(Outline(FLinearColor::Transparent, Accent.CopyWithNewOpacity(.25f), 4)) ]
+											+ SHorizontalBox::Slot().FillWidth(MakeAttributeLambda([Done] { return 1.f - FMath::Clamp(Done(), 0.f, 1.f); }))
+											[ SNullWidget::NullWidget ]
+										]
+										+ SOverlay::Slot().HAlign(HAlign_Center).Padding(FMargin(12, 6))
+										[
+											Line(MakeAttributeLambda([this, Busy, Done]
+											{
+												return Busy() ? FText::FromString(FString::Printf(TEXT("RENDERING… %d%%"), FMath::RoundToInt(Done() * 100))) : T(TEXT("EXPORT FLAC ↗"));
+											}), Mono(12), MakeAttributeLambda([this, Lit] { return FSlateColor(Lit() ? FLinearColor::Black : Accent); }), 1.5f, ETextJustify::Center)
+										]
+									]
+								];
+							})
 						]
 					]
 				]
@@ -830,7 +890,7 @@ private:
 
 	TSharedRef<STableRow<TSharedPtr<int32>>> DragRow(const TSharedRef<STableViewBase>& Owner, int32 Index, bool bDraft, bool bNow)
 	{
-		return SNew(STableRow<TSharedPtr<int32>>, Owner).Style(&S2CUi::Row()).Padding(FMargin(0))
+		return SNew(SS2CQueueRow, Owner).Style(&S2CUi::Row()).Padding(FMargin(0))
 			.OnDragDetected_Lambda([Index, bDraft, bNow](const FGeometry&, const FPointerEvent&)
 			{
 				if (bNow) return FReply::Unhandled();

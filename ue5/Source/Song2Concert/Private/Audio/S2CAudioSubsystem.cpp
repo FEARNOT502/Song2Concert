@@ -3,6 +3,7 @@
 #include "Components/AudioComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "S2CAudioRender.h"
+#include "S2CFlacExport.h"
 #include "S2CAudioSynthComponent.h"
 
 #include "Async/Async.h"
@@ -374,6 +375,97 @@ void US2CAudioSubsystem::Preload(const FString& Path)
             });
         });
     });
+}
+
+namespace
+{
+// App.jsx handleExport: `<song> — <venue type>.flac`, here in the user's Downloads (a number added rather than overwrite)
+FString ExportPath(const FString& SongPath)
+{
+    const S2C::FRoom& Room = S2C::FVenueCatalog::Current();
+    FString Type = Room.VenueId;
+    for (const S2C::FVenueInfo& Info : S2C::FVenueCatalog::Get().Venues)
+    {
+        if (Info.Id == Room.VenueId && !Info.Type.IsEmpty()) { Type = Info.Type; break; }
+    }
+    FString Stem = FPaths::GetBaseFilename(SongPath);
+    if (Stem.IsEmpty()) Stem = TEXT("export");
+    const FString Name = Stem + TEXT(" — ") + Type.ToLower();
+    FString Dir = FPlatformMisc::GetEnvironmentVariable(TEXT("USERPROFILE"));
+    Dir = Dir.IsEmpty() || !FPaths::DirectoryExists(Dir / TEXT("Downloads")) ? FString(FPlatformProcess::UserDir()) : Dir / TEXT("Downloads");
+    FString Path = Dir / Name + TEXT(".flac");
+    for (int32 N = 2; FPaths::FileExists(Path); ++N) Path = Dir / FString::Printf(TEXT("%s (%d).flac"), *Name, N);
+    return FPaths::ConvertRelativePathToFull(Path);
+}
+}
+
+bool US2CAudioSubsystem::ExportFlac()
+{
+    check(IsInGameThread());
+    if (!Track || bExporting) return false;
+    // engine.renderOffline: the song as it sounds now (this room's IR, wet, LIVE) at volume 1, the room's tail after it
+    const FString IRPath = LoadedIRPath.IsEmpty() ? FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir(), ImpulseFile()) : LoadedIRPath;
+    const bool bLive = bLoadedLive;
+    const float Wet = WetPercent;
+    const TSharedRef<const S2CAudio::FTrack> Song = Track.ToSharedRef();
+    const FString OutPath = ExportPath(Transport.FilePath);
+    bExporting = true;
+    ExportProgress = MakeShared<std::atomic<float>, ESPMode::ThreadSafe>(0.f);
+    const TSharedPtr<std::atomic<float>, ESPMode::ThreadSafe> Progress = ExportProgress;
+    const TWeakObjectPtr<US2CAudioSubsystem> Weak(this);
+    UE_LOG(LogTemp, Log, TEXT("S2CAudio: exporting FLAC to %s (IR %s, wet %.0f, live %s)"), *OutPath, *IRPath, Wet, bLive ? TEXT("on") : TEXT("off"));
+
+    auto Finish = [Weak](bool bOk, FString OutPath, FString Error)
+    {
+        AsyncTask(ENamedThreads::GameThread, [Weak, bOk, OutPath = MoveTemp(OutPath), Error = MoveTemp(Error)]()
+        {
+            US2CAudioSubsystem* Self = Weak.Get();
+            if (!Self) return;
+            Self->bExporting = false;
+            if (bOk)
+            {
+                UE_LOG(LogTemp, Log, TEXT("S2CAudio: exported %s"), *OutPath);
+                FPlatformProcess::ExploreFolder(*OutPath);
+                Self->OnExported.Broadcast(OutPath);
+            }
+            else
+            {
+                UE_LOG(LogTemp, Warning, TEXT("S2CAudio: export failed (%s)"), *Error);
+                Self->OnPlaybackError.Broadcast(TEXT("Export failed: ") + Error);
+            }
+        });
+    };
+    // as LoadAndPlay: the IR read off the game thread, the convolution's UObjects on it, the rest off it again
+    Async(EAsyncExecution::ThreadPool, [Weak, Song, IRPath, bLive, Wet, OutPath, Progress, Finish]()
+    {
+        FString Error;
+        TArray<float> IR;
+        if (!S2CAudio::DecodeImpulse(IRPath, IR, Error)) { Finish(false, OutPath, Error); return; }
+        AsyncTask(ENamedThreads::GameThread, [Weak, Song, bLive, Wet, OutPath, Progress, Finish, IR = MoveTemp(IR)]() mutable
+        {
+            if (!Weak.IsValid()) return;
+            auto Reverb = S2CAudio::MakeConvolution(MoveTemp(IR));
+            Async(EAsyncExecution::ThreadPool, [Song, bLive, Wet, OutPath, Progress, Finish, Reverb = MoveTemp(Reverb)]() mutable
+            {
+                S2CAudio::InitConvolution(*Reverb);
+                const TUniquePtr<S2CAudio::FGenerator> Render = MakeUnique<S2CAudio::FGenerator>(Song, MoveTemp(Reverb), bLive);
+                Render->SetMix(Wet, 1.f);
+                Render->SetTransport(1, 0, true);
+                const int64 Total = Song->NumFrames() + int64(S2CAudio::PlaybackRate) * 6;   // the renderer's tail
+                FString Error;
+                const bool bOk = S2CAudio::EncodeFlac(OutPath, S2CAudio::PlaybackRate, 24, Total,
+                    [&Render](float* Pcm, int32 Frames) { return Render->OnGenerateAudio(Pcm, Frames * 2) / 2; },
+                    [&Progress](float P) { Progress->store(P, std::memory_order_relaxed); }, Error);
+                Finish(bOk, OutPath, Error);
+            });
+        });
+    });
+    return true;
+}
+
+float US2CAudioSubsystem::GetExportProgress() const
+{
+    return bExporting && ExportProgress ? ExportProgress->load(std::memory_order_relaxed) : 0.f;
 }
 
 void US2CAudioSubsystem::SwapGenerator(TSharedPtr<S2CAudio::FGenerator> NewGenerator, const FString& IRPath)

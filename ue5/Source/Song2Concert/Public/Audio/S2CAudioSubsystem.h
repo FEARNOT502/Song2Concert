@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "S2CPlaybackTypes.h"
+#include <atomic>
 #include "S2CAudioSubsystem.generated.h"
 
 class US2CAudioSynthComponent;
@@ -50,7 +51,18 @@ public:
      *  LoadAndPlay(Path) starts it at once instead of decoding then. A newer Preload or a room change replaces it. */
     void Preload(const FString& Path);
 
+    /** EXPORT FLAC (App.jsx handleExport, engine.renderOffline): the loaded song through this room at full volume with
+     *  the current wet and LIVE, its reverb tail included, to Downloads/<song> — <venue type>.flac (48 kHz, 24-bit),
+     *  off the game thread. False when no song is loaded or an export is running. */
+    UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio") bool ExportFlac();
+    UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio") bool IsExporting() const { return bExporting; }
+    /** 0..1 while exporting. */
+    UFUNCTION(BlueprintCallable, Category="Song2Concert|Audio") float GetExportProgress() const;
+    bool HasSong() const { return Track.IsValid(); }
+
     UPROPERTY(BlueprintAssignable, Category="Song2Concert|Audio") FS2CSongLoaded OnSongLoaded;
+    /** An export finished: the file written. */
+    UPROPERTY(BlueprintAssignable, Category="Song2Concert|Audio") FS2CPlaybackError OnExported;
     UPROPERTY(BlueprintAssignable, Category="Song2Concert|Audio") FS2CPlaybackError OnPlaybackError;
 
     /** Starting estimate for 48 kHz / 1024 frames plus WASAPI scheduling and DSP. Calibrate per device. */
@@ -98,4 +110,6 @@ private:
     float WetPercent = 62.f;
     float Volume = 0.85f;
     mutable double LastReportedSeconds = 0.0;
+    bool bExporting = false;
+    TSharedPtr<std::atomic<float>, ESPMode::ThreadSafe> ExportProgress;
 };

@@ -222,11 +222,19 @@ int32 SS2CMark::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&
 	}
 	if (Kind == EKind::Close)
 	{
-		// an X drawn on the box's centre (the ✕ glyph sat off the circle's centre, on the font's baseline)
-		const float S = Size / 12.f;
+		// an X on the centre of a 24-unit box: the mark fills the same box as the button's ring, so the two share one
+		// origin and snap alike (a 12 px mark centred in the 24 px ring sat a pixel high; the ✕ glyph, on the font's
+		// baseline, further off)
+		const float S = Size / 24.f;
 		const FLinearColor C = Color.Get();
-		Lines(Out, Layer, G, { FVector2f(3.5f, 3.5f) * S, FVector2f(8.5f, 8.5f) * S }, C, 1.3f * S);
-		Lines(Out, Layer, G, { FVector2f(8.5f, 3.5f) * S, FVector2f(3.5f, 8.5f) * S }, C, 1.3f * S);
+		// the ring is a box brush, which Slate snaps to whole pixels; the lines are not: on a box at a half pixel (an
+		// odd-height row centring it) the X sat half a pixel off the ring's centre. Move it by the ring's snap.
+		const FVector2f Abs = FVector2f(G.GetAbsolutePosition());
+		const FVector2f Snapped(FMath::RoundToFloat(Abs.X), FMath::RoundToFloat(Abs.Y));
+		const FVector2f M = FVector2f(G.GetLocalSize()) * .5f + (Snapped - Abs) / FMath::Max(G.Scale, KINDA_SMALL_NUMBER);
+		const float R = 3.5f * S;
+		Lines(Out, Layer, G, { M + FVector2f(-R, -R), M + FVector2f(R, R) }, C, 1.4f * S);
+		Lines(Out, Layer, G, { M + FVector2f(R, -R), M + FVector2f(-R, R) }, C, 1.4f * S);
 		return Layer;
 	}
 	if (Kind == EKind::Help)
