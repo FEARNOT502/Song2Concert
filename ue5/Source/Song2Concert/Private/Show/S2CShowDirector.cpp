@@ -1150,7 +1150,7 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 	DriveTheaterRig(Dt);
 	CapturePreview();
 	// -S2CShotAt=<song seconds>[,...] with -S2CShotDir=<dir>: a screenshot of the game view at those song times
-	// (named by the song time and the part), to review the show against the web
+	// (named by the song time and the part), to review the show against the web; -S2CShotUi keeps the app's bars in it
 	{
 		static FString ShotDir;
 		static TArray<double> ShotAt = []
@@ -1172,7 +1172,8 @@ void AS2CShowDirector::Tick(float DeltaSeconds)
 			static const TCHAR* PartNames[] = { TEXT("intro"), TEXT("verse"), TEXT("pre"), TEXT("chorus"), TEXT("post"), TEXT("break"),
 				TEXT("bridge"), TEXT("dance"), TEXT("solo"), TEXT("outro"), TEXT("interlude") };
 			const FString File = ShotDir / FString::Printf(TEXT("ue-%06.2f-%s.png"), Music.SongTime, PartNames[int32(Part)]);
-			FScreenshotRequest::RequestScreenshot(File, false, false);
+			static const bool bUi = FParse::Param(FCommandLine::Get(), TEXT("S2CShotUi"));
+			FScreenshotRequest::RequestScreenshot(File, bUi, false);
 			while (ShotAt.Num() && ShotAt[0] <= Music.SongTime) ShotAt.RemoveAt(0);
 		}
 	}

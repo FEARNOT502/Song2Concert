@@ -6,6 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
@@ -26,7 +27,18 @@ THIRD_PARTY_INCLUDES_END
 
 namespace
 {
-	FString StorePath() { return FPaths::ProjectSavedDir() / TEXT("S2CLibrary.json"); }
+	// The folders and the queue. A package keeps them in the user's folder (%LOCALAPPDATA%\Song2ConcertUE), not its own
+	// Saved: each package is a new folder (the library came back empty in the next one) and an installed one may not be
+	// writable. The editor and its test runs keep the project's Saved, apart from the user's library.
+	FString OldStorePath() { return FPaths::ProjectSavedDir() / TEXT("S2CLibrary.json"); }
+	FString StorePath()
+	{
+#if WITH_EDITOR
+		return OldStorePath();
+#else
+		return FString(FPlatformProcess::UserSettingsDir()) / TEXT("Song2ConcertUE") / TEXT("S2CLibrary.json");
+#endif
+	}
 
 	FS2CLibraryTrack Describe(const FString& Path)
 	{
@@ -340,14 +352,17 @@ void US2CLibrarySubsystem::Save() const
 	Root->SetArrayField(TEXT("queue"), Q);
 	FString Out;
 	FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Out));
-	FFileHelper::SaveStringToFile(Out, *StorePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	if (!FFileHelper::SaveStringToFile(Out, *StorePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		UE_LOG(LogSong2Concert, Warning, TEXT("Library: could not save %s"), *StorePath());
 }
 
 void US2CLibrarySubsystem::Load()
 {
 	FString In;
 	TSharedPtr<FJsonObject> Root;
-	if (!FFileHelper::LoadFileToString(In, *StorePath()) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(In), Root) || !Root) return;
+	// a package before the move kept them in its own Saved
+	if (!FFileHelper::LoadFileToString(In, *StorePath()) && !FFileHelper::LoadFileToString(In, *OldStorePath())) return;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(In), Root) || !Root) return;
 	const TArray<TSharedPtr<FJsonValue>>* F = nullptr;
 	if (Root->TryGetArrayField(TEXT("folders"), F)) for (const TSharedPtr<FJsonValue>& V : *F) Folders.Add(V->AsString());
 	const TArray<TSharedPtr<FJsonValue>>* Q = nullptr;
@@ -358,4 +373,5 @@ void US2CLibrarySubsystem::Load()
 			if (const TSharedPtr<FJsonObject> O = V->AsObject(); O && FPaths::FileExists(O->GetStringField(TEXT("path")))) Queue.Add(FromJson(*O));
 		}
 	}
+	UE_LOG(LogSong2Concert, Log, TEXT("Library: %d folders, %d queued, from %s"), Folders.Num(), Queue.Num(), *StorePath());
 }

@@ -232,9 +232,12 @@ int32 SS2CMark::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&
 		const FVector2f Abs = FVector2f(G.GetAbsolutePosition());
 		const FVector2f Snapped(FMath::RoundToFloat(Abs.X), FMath::RoundToFloat(Abs.Y));
 		const FVector2f M = FVector2f(G.GetLocalSize()) * .5f + (Snapped - Abs) / FMath::Max(G.Scale, KINDA_SMALL_NUMBER);
-		const float R = 3.5f * S;
-		Lines(Out, Layer, G, { M + FVector2f(-R, -R), M + FVector2f(R, R) }, C, 1.4f * S);
-		Lines(Out, Layer, G, { M + FVector2f(R, -R), M + FVector2f(-R, R) }, C, 1.4f * S);
+		// Slate draws a stroke's first point whole but stops its last a pixel short, so two strokes drawn top to bottom
+		// left the X's lower arms a pixel shorter (it read upside down; the user, 2026-12-09). Draw the four arms each
+		// from its tip, running a pixel past the centre into the opposite arm, so every tip is a whole first point.
+		const float R = 3.5f * S, Over = 1.f / FMath::Max(G.Scale, KINDA_SMALL_NUMBER);
+		for (const FVector2f D : { FVector2f(-1, -1), FVector2f(1, -1), FVector2f(-1, 1), FVector2f(1, 1) })
+			Lines(Out, Layer, G, { M + D * R, M - D * (Over * UE_INV_SQRT_2) }, C, 1.4f * S);
 		return Layer;
 	}
 	if (Kind == EKind::Help)

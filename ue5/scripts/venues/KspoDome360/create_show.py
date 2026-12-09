@@ -7,6 +7,10 @@ import time
 
 import unreal
 
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from fan_cues_round import close_round  # noqa: E402
+
 REPO = os.path.abspath(os.path.join(unreal.Paths.project_dir(), ".."))
 
 
@@ -114,7 +118,7 @@ def web_fan_cues():
     for i, name in enumerate("ABCD"):
         cues = cues.replace("uPal[%d]" % i, "Pal" + name)
     cues = cues.replace("float3(1.0)", "float3(1.0, 1.0, 1.0)")
-    return cues
+    return close_round(cues)   # round the centre stage, the sweeps close on themselves
 
 
 def stick_material(mpc, room):
